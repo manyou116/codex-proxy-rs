@@ -1,0 +1,49 @@
+version: '3.8'
+
+# host 网络让网关直接访问同一 Linux 节点的宝塔 PostgreSQL
+networks:
+  bt_host:
+    external: true
+    name: host
+
+x-single-node: &single-node
+  replicas: 1
+  placement:
+    constraints:
+      - node.labels.cpr_bt == true
+  update_config:
+    order: stop-first
+
+services:
+  gateway:
+    image: ${CPR_IMAGE:-ghcr.io/zyycn/codex-proxy-rs:latest}
+    user: '10001:10001'
+    networks: [bt_host]
+    environment:
+      HOME: /app
+      CPR_SERVER_HOST: '127.0.0.1'
+      CPR_SERVER_PORT: '8080'
+      CPR_WEB_DIST_DIR: /app/web/dist
+      CPR_REDIS_URL: redis://127.0.0.1:16379/
+    volumes:
+      - /opt/cpr/deploy/config.yaml:/app/deploy/config.yaml:ro
+      - /opt/cpr/data:/app/.runtime/data
+      - /opt/cpr/logs:/app/.runtime/logs
+    stop_grace_period: 75s
+    deploy: *single-node
+
+  redis:
+    image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    networks: [bt_host]
+    command: [redis-server, /run/secrets/cpr_redis_conf]
+    secrets: [cpr_redis_conf]
+    volumes:
+      - redis_data:/data
+    deploy: *single-node
+
+volumes:
+  redis_data: {}
+
+secrets:
+  cpr_redis_conf:
+    external: true

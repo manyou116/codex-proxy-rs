@@ -4,7 +4,7 @@
 
 | 任务 | 入口 |
 | --- | --- |
-| 安装与启动 | [手动安装](#手动安装) · [Windows 二进制部署](#windows-二进制部署) · [启动](#启动) · [公网访问](#公网访问) |
+| 安装与启动 | [手动安装](#手动安装) · [宝塔 PostgreSQL 与 Docker Swarm](#宝塔-postgresql-与-docker-swarm) · [Windows 二进制部署](#windows-二进制部署) · [启动](#启动) · [公网访问](#公网访问) |
 | 接入客户端 | [客户端配置](#客户端配置) · [时区与客户端环境信息](#时区与客户端环境信息) · [登录与生图排查](#登录与生图排查) |
 | 日常运维 | [运行设置](#启动后的运行设置) · [小内存优化](#小内存优化) · [持久化与日志](#持久化与备份) · [请求排查](#请求错误排查) · [密码轮换](#密码语义) |
 | 更新与恢复 | [镜像升级](#镜像升级与源码构建) · [在线更新](#管理端在线更新) · [备份与恢复](#备份与恢复) · [停止与重启](#停止与重启) |
@@ -252,6 +252,43 @@ INSTALL_DIR="$HOME/services/codex-proxy-rs" bash install.sh
 ```
 
 重复运行时使用同一安装目录。检测到 `deploy/config.yaml` 后，[脚本](install.sh)会保留现有配置与部署文件，忽略传入的管理员密码。版本升级见[镜像升级与源码构建](#镜像升级与源码构建)
+
+## 宝塔 PostgreSQL 与 Docker Swarm
+
+适用于宝塔 PostgreSQL、Docker Engine 和宝塔反向代理运行在同一台 Linux 主机的部署。[Stack 模板](stack.bt.yaml)使用 host 网络，网关监听本机 8080，随栈启动的 Redis 监听本机 16379。先确认这两个端口空闲
+
+1. 在宝塔 PostgreSQL 16 或更高版本中创建专用数据库和登录用户，让该用户拥有数据库，并能在应用 schema 中建表。确认通过 TCP 连接 `127.0.0.1` 和实际端口可以登录。已有业务数据迁入或升级前先备份
+2. 在宝塔节点准备配置。以下命令从包含 [config.example.yaml](config.example.yaml) 和 Stack 模板的仓库根目录执行，用于首次安装
+
+   ```bash
+   sudo install -d -m 0750 /opt/cpr/deploy
+   sudo install -d -o 10001 -g 10001 -m 0750 /opt/cpr/data /opt/cpr/logs
+   sudo install -o root -g 10001 -m 0640 deploy/config.example.yaml /opt/cpr/deploy/config.yaml
+   sudoedit /opt/cpr/deploy/config.yaml
+   ```
+
+   将 `store.database.url` 改为实际连接地址，例如 `postgres://codex_proxy@127.0.0.1:5432/codex_proxy`。在 `store.database.password` 填入该用户的原始密码（16–128 字节），另设 `admin.default_password`。用 `openssl rand -hex 24` 生成独立密码填入 `store.redis.password`，下一步使用同一值
+
+3. 在 Swarm manager 上用 `docker node ls` 找到宝塔节点，只给这一台打标签。新建单机 Swarm 时先运行 `docker swarm init`。在 Bash 中执行以下命令，按提示输入上一步的 Redis 密码，创建 Redis 使用的配置 secret
+
+   ```bash
+   docker node update --label-add cpr_bt=true '宝塔节点名'
+   read -rsp 'Redis 密码: ' cpr_redis_password && echo
+   printf 'bind 127.0.0.1\nport 16379\nappendonly yes\nrequirepass %s\n' "$cpr_redis_password" | docker secret create cpr_redis_conf -
+   unset cpr_redis_password
+   ```
+
+4. 在 manager 上指定与配置模板匹配的发行镜像，检查配置并部署。网关和 Redis 各运行一个副本
+
+   ```bash
+   export CPR_IMAGE='ghcr.io/zyycn/codex-proxy-rs:<发行镜像标签>'
+   docker stack config -c deploy/stack.bt.yaml
+   docker stack deploy -c deploy/stack.bt.yaml cpr
+   docker stack services cpr
+   docker service ps --no-trunc cpr_gateway
+   ```
+
+   在宝塔节点执行 `curl -fsS http://127.0.0.1:8080/healthz`，成功后将宝塔站点反向代理到 `http://127.0.0.1:8080` 并启用 WebSocket。启动失败时用 `docker service logs cpr_gateway` 检查连接或迁移错误。修改网关配置后执行 `docker service update --force cpr_gateway`。停止此栈用 `docker stack rm cpr`，宝塔数据库、绑定目录及 Redis 数据卷保留
 
 ## 手动安装
 
