@@ -1087,6 +1087,7 @@ impl Provider for ChargedWebSocketProvider {
 
 #[derive(Default)]
 struct SettlementConnectionLifecycle {
+    shutdown: CancellationToken,
     closed: Arc<tokio::sync::Notify>,
 }
 
@@ -1106,16 +1107,25 @@ impl ConnectionLifecycle for SettlementConnectionLifecycle {
     }
 
     fn cancellation(&self) -> CancellationToken {
-        CancellationToken::new()
+        self.shutdown.clone()
     }
 
     fn is_draining(&self) -> bool {
-        false
+        self.shutdown.is_cancelled()
     }
 }
 
 #[tokio::test]
 async fn websocket_disconnect_during_core_settlement_finishes_charge_before_releasing_admission() {
+    verify_settlement(false).await;
+}
+
+#[tokio::test]
+async fn draining_websocket_delivers_current_turn_before_closing() {
+    verify_settlement(true).await;
+}
+
+async fn verify_settlement(drain: bool) {
     let (release_settlement, gate) = tokio::sync::oneshot::channel();
     let ports = Arc::new(SettlementPorts {
         settlement_gate: Mutex::new(Some(gate)),
@@ -1191,16 +1201,35 @@ async fn websocket_disconnect_during_core_settlement_finishes_charge_before_rele
     assert!(ports.charges.lock().unwrap().is_empty());
     assert_eq!(ports.releases.load(Ordering::SeqCst), 0);
 
-    // 等到生产连接 guard 释放，保证 forward 的 select 已因断连取消 next_event；
-    // 在此之前不能打开结算屏障，否则只会验证正常完成而错过取消窗口
-    socket.close(None).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), lifecycle.closed.notified())
+    if drain {
+        lifecycle.shutdown.cancel();
+        release_settlement.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let ClientMessage::Text(text) = message
+                    && serde_json::from_str::<Value>(&text).unwrap()["type"] == "response.completed"
+                {
+                    return;
+                }
+            }
+            panic!("connection closed before terminal response");
+        })
         .await
-        .expect("production WebSocket handler exited");
-    assert!(ports.active.load(Ordering::SeqCst));
-    release_settlement
-        .send(())
-        .expect("the original settlement future survived disconnect");
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), lifecycle.closed.notified())
+            .await
+            .expect("idle connection released after the current turn");
+    } else {
+        // 先断连再放行结算，验证被中断的转发仍会释放准入
+        socket.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), lifecycle.closed.notified())
+            .await
+            .expect("production WebSocket handler exited");
+        assert!(ports.active.load(Ordering::SeqCst));
+        release_settlement
+            .send(())
+            .expect("settlement survived disconnect");
+    }
     tokio::time::timeout(Duration::from_secs(5), ports.released.notified())
         .await
         .expect("detached Core cleanup released admission");

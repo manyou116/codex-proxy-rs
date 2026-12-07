@@ -3,6 +3,7 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use futures::StreamExt as _;
 use gateway_admin::model::system::{
     SystemOperationAccepted, SystemOperationKind, SystemUpdateChannel as UpdateChannel,
     SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
@@ -390,9 +391,9 @@ impl SystemOperations for ProcessSystemOperations {
 
     fn update_events(&self) -> SystemUpdateEventStream {
         let receiver = self.events.subscribe();
-        Box::pin(futures::stream::unfold(
-            (receiver, false),
-            |(mut receiver, close)| async move {
+        let shutdown = self.cancellation.clone();
+        Box::pin(
+            futures::stream::unfold((receiver, false), |(mut receiver, close)| async move {
                 if close {
                     return None;
                 }
@@ -403,8 +404,9 @@ impl SystemOperations for ProcessSystemOperations {
                         Err(broadcast::error::RecvError::Closed) => return None,
                     }
                 }
-            },
-        ))
+            })
+            .take_until(async move { shutdown.cancelled().await }),
+        )
     }
 
     async fn perform_update(

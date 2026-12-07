@@ -1,4 +1,4 @@
-//! 验证统一关闭入口跳过会话等待、保留后台落盘及清理超时
+//! 验证信号排空请求、管理端重启及后台落盘预算
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -70,18 +70,18 @@ fn self_restart_skips_connections_but_flushes_and_joins_workers() {
 
 #[cfg(unix)]
 #[test]
-fn sigterm_skips_connections_but_flushes_and_joins_workers() {
+fn sigterm_drains_connections_but_flushes_and_joins_workers() {
     run_in_child(
-        "serve::sigterm_skips_connections_but_flushes_and_joins_workers",
+        "serve::sigterm_drains_connections_but_flushes_and_joins_workers",
         shutdown_with_pending_request(ShutdownTrigger::Signal("-TERM")),
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn sigint_skips_connections_but_flushes_and_joins_workers() {
+fn sigint_drains_connections_but_flushes_and_joins_workers() {
     run_in_child(
-        "serve::sigint_skips_connections_but_flushes_and_joins_workers",
+        "serve::sigint_drains_connections_but_flushes_and_joins_workers",
         shutdown_with_pending_request(ShutdownTrigger::Signal("-INT")),
     );
 }
@@ -111,12 +111,16 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     let guard = connections.try_register().unwrap();
     let probe = start_workers(&host, true);
     probe.started.cancelled().await;
-    let (router, entered, _finish_request) = request_router(&host, &probe);
+    let (router, entered, finish_request) = request_router(&host, &probe);
     let server = tokio::spawn(host.serve(router));
-    let client = connect_request(address).await;
+    let mut client = connect_request(address).await;
     entered.cancelled().await;
     probe.sender.send(7).unwrap();
 
+    #[cfg(unix)]
+    let drain = matches!(trigger, ShutdownTrigger::Signal(_));
+    #[cfg(not(unix))]
+    let drain = false;
     match trigger {
         ShutdownTrigger::Cancellation => cancellation.cancel(),
         ShutdownTrigger::SelfRestart => {
@@ -134,13 +138,38 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
             );
         }
     }
+    if drain {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !connections.is_draining() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(connections.try_register().is_err());
+        assert!(!probe.cancelled.is_cancelled());
+        finish_request.add_permits(1);
+        let mut reply = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read_to_string(&mut client, &mut reply),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(reply.ends_with("recorded"));
+        assert!(
+            !probe.cancelled.is_cancelled(),
+            "detached guard is still live"
+        );
+    }
+    drop(guard);
     tokio::time::timeout(Duration::from_secs(2), probe.cancelled.cancelled())
         .await
         .expect("shutdown must not wait for the blocked HTTP request or live guard");
     assert!(connections.is_draining());
     assert!(connections.try_register().is_err());
-    drop(guard);
-    assert!(connections.try_register().is_err());
+
     assert!(
         tokio::net::TcpStream::connect(address).await.is_err(),
         "listener must close before worker cleanup finishes"
@@ -151,9 +180,11 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     );
     probe.finish_shutdown.add_permits(1);
     server.await.unwrap().unwrap();
-    assert_eq!(*probe.writes.lock().unwrap(), [7]);
+    assert_eq!(
+        *probe.writes.lock().unwrap(),
+        if drain { vec![7, 1] } else { vec![7] }
+    );
     assert!(probe.finished.is_cancelled());
-    // 请求仍未结束，独立进程退出时终止连接和挂起 handler
     drop(client);
 }
 

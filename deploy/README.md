@@ -811,9 +811,9 @@ metrics_exporter = "none"
 
 ## 停止与重启
 
-管理端重启、SIGTERM 和 SIGINT 使用同一关闭策略：停止接收新连接，不等待现有 HTTP、SSE、
-WebSocket 会话完成，进程退出时强制断开剩余连接。待写费用、已入队的观测与后台清理保留
-`host.worker_shutdown_timeout_seconds`（默认 30 秒）的收尾预算；客户端在新进程就绪后重新连接
+收到 SIGTERM 或 SIGINT 后，网关停止监听，等待已开始的 HTTP 请求和 SSE 响应结束。Responses WebSocket 完成当前轮次后关闭，空闲连接直接关闭，实时中继与管理端更新事件订阅随停止信号结束。网关自身没有请求排空时限，慢客户端会延长停机时间
+
+请求排空后，待写费用、已入队的观测与后台清理按 `host.worker_shutdown_timeout_seconds` 收尾，默认 30 秒。管理端主动重启直接进入后台收尾阶段，客户端在新进程就绪后重新连接
 
 若重启耗尽收尾预算，查看日志中「后台任务收尾超时，强制终止」的 `worker` 字段，定位超时任务
 
@@ -825,8 +825,7 @@ WebSocket 会话完成，进程退出时强制断开剩余连接。待写费用�
 
 管理端重启受理后，到进程退出期间，更新、回滚和再次重启均被拒绝；可继续查询更新状态
 
-Compose 的 `stop_grace_period` 为 75 秒，覆盖默认 30 秒后台收尾及进程清理余量。
-调大后台关闭预算时，也必须同步预留容器停止宽限期，否则 Docker 会在宽限期结束时 SIGKILL
+Compose 和 Swarm 模板的 `stop_grace_period` 为 75 秒，从发送 SIGTERM 开始计时。长请求部署应将其调至足以覆盖预计最长请求、后台收尾及进程清理的时长，超时 Docker 会强制终止进程
 
 ## 本地开发
 
