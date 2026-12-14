@@ -560,25 +560,122 @@ fn usage_fact_aggregate_sql(table: &str, by_model: bool) -> String {
          from (select mr.*,coalesce(({completed}),false) as is_completed_usage from {table} mr) mr",counters.join(","))
 }
 
+type WindowBounds = (DateTime<Utc>, DateTime<Utc>);
+type WindowAccounts = BTreeMap<WindowBounds, BTreeSet<String>>;
+
+fn window_index(ordinal: i64, len: usize) -> StoreResult<usize> {
+    usize::try_from(ordinal)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .filter(|&n| n < len)
+        .ok_or_else(|| invalid("invalid account window ordinal"))
+}
+
+impl AnalyticsSnapshot<'_> {
+    // 窗口起止各异时按账号和精确边界批量读源事实，避免逐窗口规划整套统计桶
+    async fn batch_window_states(
+        &mut self,
+        windows: &WindowAccounts,
+    ) -> StoreResult<BTreeMap<WindowBounds, AccountStates>> {
+        if windows.len() <= 1 {
+            return Ok(BTreeMap::new());
+        }
+        let mut ids = Vec::new();
+        let mut starts = Vec::new();
+        let mut ends = Vec::new();
+        for (&(start, end), accounts) in windows {
+            for id in accounts {
+                ids.push(id.as_str());
+                starts.push(start);
+                ends.push(end);
+            }
+        }
+        // 长窗口明细很多时保留汇总桶路径；索引探测最多多读一行，不能截断实际统计
+        // 聚合贡献不在请求表中，涉及它的窗口仍由原有逻辑合并
+        const MAX_DIRECT_ROWS: i64 = 512;
+        let fallback: Vec<i64> = sqlx::query_scalar(
+            "select w.ordinal from unnest($1::text[], $2::timestamptz[], $3::timestamptz[])
+             with ordinality as w(account_id, starts_at, ends_at, ordinal)
+             where exists (select 1 from model_requests mr where mr.provider_account_ref=w.account_id
+                 and mr.started_at >= w.starts_at and mr.started_at < w.ends_at offset $4)
+             or exists (select 1 from request_analytics_1h where collection=$5
+                 and dimensions[3]=w.account_id and bucket_start >= w.starts_at and bucket_start < w.ends_at)",
+        )
+        .bind(&ids).bind(&starts).bind(&ends).bind(MAX_DIRECT_ROWS).bind(AGGREGATE_COLLECTION)
+        .fetch_all(&mut *self.tx).await
+        .map_err(|error| postgres_unavailable("plan batched account windows", error))?;
+        let mut result = BTreeMap::<WindowBounds, AccountStates>::new();
+        for &bounds in windows.keys() {
+            result.insert(bounds, AccountStates::new());
+        }
+        for &ordinal in &fallback {
+            let index = window_index(ordinal, ids.len())?;
+            result.remove(&(starts[index], ends[index]));
+        }
+        if result.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let skipped: Vec<i64> = (0..ids.len())
+            .filter(|&i| !result.contains_key(&(starts[i], ends[i])))
+            .map(|i| i as i64 + 1)
+            .collect();
+        let aggregate = usage_fact_aggregate_sql("model_requests", true);
+        let sql = format!(
+            "select w.ordinal, usage.* from unnest($1::text[], $2::timestamptz[], $3::timestamptz[])
+             with ordinality as w(account_id, starts_at, ends_at, ordinal)
+             cross join lateral (
+                 {aggregate}
+                 where mr.provider_account_ref=w.account_id and mr.started_at >= w.starts_at
+                   and mr.started_at < w.ends_at and mr.recovered_at is null
+                 group by mr.provider_account_ref,mr.cost_currency,coalesce(mr.upstream_model_id,mr.requested_model_id,'')
+             ) usage where w.ordinal <> all($4::bigint[])"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&ids)
+            .bind(&starts)
+            .bind(&ends)
+            .bind(&skipped)
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(|error| postgres_unavailable("aggregate account usage windows", error))?;
+        for row in rows {
+            // 用输入序号找回原边界，避免 PostgreSQL 时间戳精度截断合并相邻窗口
+            let index = window_index(get(&row, "ordinal")?, ids.len())?;
+            result
+                .entry((starts[index], ends[index]))
+                .or_default()
+                .entry((get(&row, "account_id")?, get(&row, "model")?))
+                .or_default()
+                .merge(&MetricState::decode(&row)?)?;
+        }
+        Ok(result)
+    }
+}
+
 pub(crate) async fn account_usage_windows(
     connection: &mut ObservabilityConnection,
     windows: &[AccountUsageWindowQuery],
 ) -> StoreResult<Vec<AccountUsageWindowResult>> {
     let mut snapshot = AnalyticsSnapshot::new_for_accounts(connection).await?;
     // 相同窗口一次查询所有账号，避免列表逐账号重复读取同一套时间桶
-    let mut grouped = BTreeMap::<(DateTime<Utc>, DateTime<Utc>), BTreeSet<String>>::new();
+    let mut grouped = WindowAccounts::new();
     for window in windows {
         grouped
             .entry((window.range.start, window.range.end))
             .or_default()
             .insert(window.account_id.clone());
     }
+    let mut batch = snapshot.batch_window_states(&grouped).await?;
     let mut results = Vec::with_capacity(windows.len());
     for ((start, end), accounts) in grouped {
-        let ids = accounts.into_iter().collect::<Vec<_>>();
-        let states = snapshot
-            .account_usage_states(ObservabilityRange { start, end }, &ids)
-            .await?;
+        let states = if let Some(states) = batch.remove(&(start, end)) {
+            states
+        } else {
+            let ids = accounts.into_iter().collect::<Vec<_>>();
+            snapshot
+                .account_usage_states(ObservabilityRange { start, end }, &ids)
+                .await?
+        };
         for window in windows
             .iter()
             .filter(|window| window.range.start == start && window.range.end == end)
@@ -693,11 +790,31 @@ pub(crate) async fn account_usage_sort_values(
     snapshot: &mut AnalyticsSnapshot<'_>,
     now: DateTime<Utc>,
     ids: &[String],
+    latest_only: bool,
 ) -> StoreResult<(Vec<i64>, Vec<Option<DateTime<Utc>>>)> {
     if ids.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
     let range = retained_account_usage_range(snapshot, now).await?;
+    if latest_only {
+        // 最近使用只取完整交付的最后一条，外部聚合贡献没有单次请求时间
+        let completed = completed_usage_fact_predicate("mr");
+        let sql = format!(
+            "select (select mr.started_at from model_requests mr
+                where mr.provider_account_ref=a.id and mr.started_at >= $2 and mr.started_at < $3
+                  and mr.recovered_at is null and {completed}
+                order by mr.started_at desc, mr.id desc limit 1)
+             from unnest($1::text[]) with ordinality a(id, ordinal) order by a.ordinal"
+        );
+        let latest = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .bind(range.start)
+            .bind(range.end)
+            .fetch_all(&mut *snapshot.tx)
+            .await
+            .map_err(|error| postgres_unavailable("read latest account usage", error))?;
+        return Ok((Vec::new(), latest));
+    }
     let mut totals = BTreeMap::<String, MetricState>::new();
     for ((account, _), state) in snapshot.account_states(range, ids, false).await? {
         totals.entry(account).or_default().merge(&state)?;

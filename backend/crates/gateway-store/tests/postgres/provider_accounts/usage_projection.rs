@@ -157,6 +157,75 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
 }
 
 #[tokio::test]
+async fn batched_windows_match_individual_reads_for_sparse_dense_and_empty_ranges() {
+    let Some(database) = TestDatabase::create("account_window_batch").await else {
+        return;
+    };
+    let store = admin_account_store(&database.pool);
+    let start = chrono::DateTime::from_timestamp(Utc::now().timestamp() - 7200, 0).unwrap();
+    let id = "acct_window_batch";
+    PgProviderAccountRepository::new(database.pool.clone())
+        .insert_provider_account(account(id, id))
+        .await
+        .unwrap();
+    for i in 0..520 {
+        seed_model_request(
+            &database.pool,
+            ModelRequestSeed {
+                request_id: &format!("window_{i}"),
+                account_id: id,
+                provider_kind: "openai",
+                model: if i % 2 == 0 { "a" } else { "b" },
+                total_tokens: 3,
+                cost_amount: "0.002",
+                started_at: start + TimeDelta::seconds(i),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    drain_analytics(&database.pool).await;
+    let windows = [
+        ("all", 0, 520, None, 520),
+        ("empty", 520, 600, None, 0),
+        ("filtered", 1, 6, Some("a"), 2),
+        ("overlap", 3, 7, None, 4),
+        ("shared", 1, 6, None, 5),
+    ]
+    .map(|(key, from, to, model, count)| {
+        (
+            AccountUsageWindowQuery {
+                models: model.map(|value| [value.to_owned()].into_iter().collect()),
+                account_id: id.to_owned(),
+                key: key.to_owned(),
+                range: TimeRange {
+                    start: start + TimeDelta::seconds(from),
+                    end: start + TimeDelta::seconds(to),
+                },
+            },
+            count,
+        )
+    });
+    let mut expected = Vec::new();
+    let mut queries = Vec::new();
+    for (query, count) in windows {
+        let one = store
+            .load_account_usage_by_windows(std::slice::from_ref(&query))
+            .await
+            .unwrap();
+        assert_eq!(one[0].usage.request_count, count);
+        expected.extend(one);
+        queries.push(query);
+    }
+    queries.reverse();
+    assert_eq!(
+        store.load_account_usage_by_windows(&queries).await.unwrap(),
+        expected
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn model_success_rates_preserve_usage_across_source_summary_and_pending_reads() {
     let Some(database) = TestDatabase::create("account_model_health").await else {
         return;
