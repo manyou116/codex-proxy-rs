@@ -13,7 +13,7 @@ use serde_json::{Map, Number, Value};
 
 pub(super) fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        daily_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -84,7 +84,7 @@ fn project_quota_snapshot(
     // 在窗口全部过期后继续维持限流
     let limit_reached = quota_windows_limit_reached(&windows);
     ProviderQuota {
-        daily_used_percent: snapshot.daily_used_percent(),
+        shift_usage: snapshot.shift_usage(),
         paused_windows: snapshot
             .limit_usage()
             .filter(|(key, used)| limits.reached(key, Some(*used)))
@@ -179,10 +179,22 @@ pub(super) fn history_window(
         .expose_to_provider()
         .expose_to_provider()
         .get("rateLimitHeaders")?;
-    let headers: Vec<(String, String)> = serde::Deserialize::deserialize(headers).ok()?;
-    let parsed = gateway_protocol::openai::events::parse_rate_limit_headers(&headers)?;
+    let parsed = history_rate_limits(headers)?;
     let window = crate::credential::observed_quota_window(&parsed, key)?;
     Some((window, parsed.plan_type))
+}
+
+fn history_rate_limits(
+    headers: &Value,
+) -> Option<gateway_protocol::openai::events::ParsedRateLimits> {
+    let headers: Vec<(String, String)> = serde::Deserialize::deserialize(headers).ok()?;
+    gateway_protocol::openai::events::parse_rate_limit_headers(&headers)
+}
+
+pub(super) fn response_used_quota_credits(headers: &Value) -> bool {
+    history_rate_limits(headers)
+        .as_ref()
+        .is_some_and(crate::credential::response_used_quota_credits)
 }
 
 pub(super) fn history_reading(

@@ -33,12 +33,13 @@ mod upstream;
 pub use error::CredentialError;
 pub use model::*;
 pub use scheduling::{
-    QuotaResetPeriod, ResetWindowWeights, SchedulingConfigError, SmartSchedulingConfig,
+    QuotaResetConfig, QuotaResetPeriod, ResetWindowWeights, SchedulingConfigError,
+    SmartSchedulingConfig,
 };
 pub(crate) use selection::smart_score;
 pub use selection::*;
 pub use store::{
     AccountCatalogObservation, AccountCatalogOmissions, ProviderAccountStore, QuotaWarmupState,
-    QuotaWarmupStateUpdate, RecentRequestStore, StoredAccountCatalog,
+    QuotaWarmupStateUpdate, RecentRequestStore, SessionDataRevision, StoredAccountCatalog,
 };
 pub use upstream::*;

@@ -775,11 +775,12 @@ const OFFICIAL_FIXTURE: &[u8] =
 
 #[tokio::test]
 async fn replay_compatibility_should_remove_only_reasoning_status_on_both_transports() {
+    let call_id = format!("call_{}", "x".repeat(102));
     let input = json!([
         {"type":"message","role":"user","status":"completed","content":[{"type":"input_text","text":"hello"}]},
         {"type":"reasoning","id":"rs_replay","status":"completed","summary":[],"content":[],"encrypted_content":"test-cipher","extension":{"status":"keep","content":[1]}},
-        {"type":"function_call","call_id":"call_replay","name":"echo","arguments":"{}","status":"completed"},
-        {"type":"function_call_output","call_id":"call_replay","output":{"status":"keep","content":[1]},"status":"completed"},
+        {"type":"function_call","call_id":call_id,"name":"echo","arguments":"{}","status":"completed"},
+        {"type":"function_call_output","call_id":call_id,"output":{"status":"keep","content":[1]},"status":"completed"},
         {"type":"tool_search_output","call_id":"call_search","status":"completed","tools":[]},
         {"type":"reasoning","status":"in_progress","summary":[],"encrypted_content":"second-test-cipher"},
         {"type":"future_item","status":"keep","content":[1]},
@@ -1008,7 +1009,7 @@ async fn capture_downstream_with_settings(
     } else {
         create_account(&store, "acct_provider_contract").await;
     }
-    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+    let mut generate = GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object("openai", original.as_object().unwrap().clone())
             .unwrap()
             .with_context(Map::from_iter([
@@ -1018,7 +1019,25 @@ async fn capture_downstream_with_settings(
                     json!(if lite { "true" } else { "false" }),
                 ),
             ])),
-    ));
+    );
+    if original.get("generate") == Some(&Value::Bool(false)) {
+        // 此夹具未装配会话身份服务，预热需要已有会话才能建立池化连接
+        generate = generate.with_provider_session_state(
+            ProviderSessionState::new(
+                "openai",
+                json!({
+                    "account_id":"acct_provider_contract",
+                    "conversation_id":"capture-prewarm",
+                    "continuation_scope":"persisted"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap(),
+        );
+    }
+    let operation = Operation::Generate(generate);
     let provider = if let Some(catalog) = catalog {
         seed_account_catalog(&store, "acct_provider_contract", u8::from(api_key), catalog).await;
         provider_with_catalog_and_base_url(&store, base_url).await
@@ -1306,6 +1325,7 @@ fn provider_and_quota_with_runtime_ports(
         base_url.clone(),
         cooldowns.clone(),
         policy,
+        Default::default(),
     ));
     let account_feedback = Arc::new(AccountFeedbackStats::default());
     let selector = Arc::new(CodexCredentialSelector::new(
@@ -1453,12 +1473,19 @@ fn planned_request_with_presentation(
         )]))),
         ClientRoutingScope::all_accounts(),
     ));
-    let mut catalog_model = ProviderModel::new(
-        provider.clone(),
-        upstream_model,
-        ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
-            .with_upstream_feature_validation(),
-    );
+    let mut capabilities = ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
+        .with_upstream_feature_validation();
+    if let Operation::Generate(request) = &operation
+        && let Some(tier) = request.daybreak()
+    {
+        capabilities = capabilities
+            .with_generation_protocol(gateway_protocol::openai::OPENAI_PROTOCOL)
+            .with_feature(
+                gateway_core::operation::Feature::Daybreak(tier),
+                gateway_core::routing::SupportLevel::Native,
+            );
+    }
+    let mut catalog_model = ProviderModel::new(provider.clone(), upstream_model, capabilities);
     if let Some(presentation) = presentation {
         catalog_model = catalog_model.with_presentation(presentation);
     }
@@ -3928,7 +3955,7 @@ async fn capacity_selection_error_preserves_classification_and_retry_after() {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
-                    daily_used_percent: None,
+                    shift_usage: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,
@@ -5236,6 +5263,11 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
         )
         .await
         .expect("prepare WebSocket stream");
+    assert!(
+        provider
+            .recovered_session_transport(first.metadata().transport())
+            .is_none()
+    );
     let error = loop {
         match first.next().await {
             Some(Ok(_)) => {}
@@ -5258,6 +5290,13 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
         .await
         .expect("same session should select HTTP");
     assert_eq!(second.metadata().transport().as_str(), "http_sse");
+    assert_eq!(
+        provider
+            .recovered_session_transport(second.metadata().transport())
+            .unwrap()
+            .as_str(),
+        "websocket"
+    );
     while let Some(event) = second.next().await {
         event.expect("HTTP fallback response");
     }
@@ -6468,7 +6507,7 @@ async fn runtime_routing_headers_override_request_identity_and_clear_when_unset(
 const KEY_INSTALLATION_SEED: &str = "3b11bc82-c666-417d-b9ff-2a34fd040385";
 
 #[tokio::test]
-async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
+async fn installation_seed_scopes_account_identity_while_cache_follows_client_key() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_same").await;
     create_account(&store, "acct_scope_new").await;
@@ -6606,17 +6645,14 @@ async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
             .len(),
         6
     );
-    assert_eq!(bodies[0]["prompt_cache_key"], bodies[7]["prompt_cache_key"]);
-    assert_eq!(bodies[1]["prompt_cache_key"], bodies[5]["prompt_cache_key"]);
-    assert_eq!(bodies[1]["prompt_cache_key"], bodies[8]["prompt_cache_key"]);
-    assert_eq!(
-        [0, 1, 2, 3, 4, 6]
-            .map(|i| bodies[i]["prompt_cache_key"].as_str().unwrap())
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .len(),
-        6
-    );
+    for index in [1, 2, 5, 6, 7, 8] {
+        assert_eq!(
+            bodies[0]["prompt_cache_key"],
+            bodies[index]["prompt_cache_key"]
+        );
+    }
+    assert_eq!(bodies[3]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
+    assert_ne!(bodies[0]["prompt_cache_key"], bodies[3]["prompt_cache_key"]);
 }
 
 #[tokio::test]
@@ -9382,13 +9418,11 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
             assert_eq!(error.retry_after(), Some(Duration::from_secs(129600)));
             assert!(
                 matches!(error.pre_delivery_retry(), Some(PreDeliveryRetry::SameAccountTransientRetry {
-                    max_retries,
                     initial_delay,
                     max_delay,
                     jitter,
                     policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount,
-                }) if max_retries.get() == 3
-                    && initial_delay == Duration::from_millis(500)
+                }) if initial_delay == Duration::from_millis(500)
                     && max_delay == Duration::from_secs(8)
                     && jitter.is_zero())
             );
@@ -10925,6 +10959,7 @@ async fn successful_http_sse_rate_limit_event_persists_structured_exhaustion() {
     let reset_at = 1_900_000_000_u64;
     let rate_limit_event = json!({
         "type": "codex.rate_limits",
+        "credits": {"has_credits": true, "unlimited": false},
         "rate_limits": {
             "allowed": false,
             "limit_reached": true,
@@ -10966,9 +11001,17 @@ async fn successful_http_sse_rate_limit_event_persists_structured_exhaustion() {
         )
         .await
         .expect("prepare provider stream");
+    let mut response_metadata = None;
     while let Some(event) = stream.next().await {
-        event.expect("successful upstream response");
+        let event = event.expect("successful upstream response");
+        if let Some(metadata) = event
+            .response_observation()
+            .and_then(|o| o.provider_metadata())
+        {
+            response_metadata = Some(serde_json::from_str::<Value>(metadata.as_json()).unwrap());
+        }
     }
+    assert_eq!(response_metadata.unwrap()["quotaCreditsUsed"], true);
 
     let account = store
         .account(account_id)
@@ -11328,6 +11371,7 @@ async fn provider_compiles_catalog_presentation_for_codex_models() {
             "openai",
             "0.154.0",
             None,
+            false,
         )
         .await
         .expect("native catalog")
@@ -12260,6 +12304,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
                 "openai",
                 "1.0.0",
                 None,
+                false,
             )
             .await
             .unwrap()

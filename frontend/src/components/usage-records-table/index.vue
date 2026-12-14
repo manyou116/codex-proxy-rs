@@ -55,6 +55,7 @@ const { t } = useI18n({ useScope: 'global' })
 
     <template #provider="{ row }">
       <ProviderIconGroup
+        icon-hints
         :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="row.authenticationKind"
       />
@@ -71,11 +72,9 @@ const { t } = useI18n({ useScope: 'global' })
     </template>
 
     <template #accountPlanType="{ row }">
-      <div
-        v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.accountPlanTypeDisplay"
-        class="-mx-3 flex min-w-0 justify-center"
-      >
+      <div class="-mx-3 flex min-w-0 justify-center">
         <AccountPlanBadge
+          upstream-hint
           wrap
           :authentication-kind="row.authenticationKind ?? undefined"
           :upstream-peer="row.accountUpstreamPeer"
@@ -84,7 +83,6 @@ const { t } = useI18n({ useScope: 'global' })
           size="sm"
         />
       </div>
-      <span v-else class="text-z-text-quaternary">—</span>
     </template>
 
     <template #createdAtDisplay="{ row }">

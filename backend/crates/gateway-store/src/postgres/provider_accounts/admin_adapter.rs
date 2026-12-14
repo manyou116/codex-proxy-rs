@@ -62,12 +62,7 @@ impl PgAdminAccountStore {
         Self {
             pool: pool.clone(),
             accounts,
-            observability: PgObservabilityRepository::new(
-                pool.clone(),
-                None,
-                query_budget.clone(),
-                None,
-            ),
+            observability: PgObservabilityRepository::new(pool.clone(), None, query_budget.clone()),
             control_plane: PgControlPlaneRepository::new(pool),
             cooldowns,
             query_budget,
@@ -335,8 +330,9 @@ impl AccountStore for PgAdminAccountStore {
     async fn list_accounts(
         &self,
         query: AdminAccountListQuery,
-        runtime: gateway_admin::model::accounts::AccountRuntimeSnapshot,
+        context: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
+        let runtime = context.runtime;
         if query.page == 0 {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::Invalid,
@@ -353,17 +349,11 @@ impl AccountStore for PgAdminAccountStore {
             .map(|(account_id, _)| account_id.clone())
             .collect::<Vec<_>>();
         let active_model_revisions = runtime
-            .model_cooldowns
-            .iter()
-            .flat_map(|(account, models)| {
-                models
-                    .iter()
-                    .filter(|model| model.until() > now_system_time)
-                    .filter_map(|model| {
-                        i64::try_from(model.credential_revision().get())
-                            .ok()
-                            .map(|revision| (account.clone(), revision))
-                    })
+            .active_model_revisions(now_system_time)
+            .filter_map(|(id, revision)| {
+                i64::try_from(revision)
+                    .ok()
+                    .map(|revision| (id.to_owned(), revision))
             })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -372,6 +362,7 @@ impl AccountStore for PgAdminAccountStore {
             &self.pool,
             &self.query_budget,
             &query,
+            context.plan_sort,
             now,
             active_rate_limited_ids,
             active_model_revisions,
@@ -387,13 +378,11 @@ impl AccountStore for PgAdminAccountStore {
             .accounts
             .into_iter()
             .map(|(summary, platform_icon)| {
-                let account_id = summary.id.clone();
-                let (projection, model_cooldowns) =
-                    super::runtime::account_directory_projection(&summary, now.into(), &runtime);
                 let mut account = admin_account_record(summary)?;
-                account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
+                let status = account.display_status(&runtime, now_system_time);
+                account.groups = groups_by_account.remove(&account.id).unwrap_or_default();
                 Ok(AccountPageItem {
-                    model_cooldowns,
+                    model_cooldowns: status.model_cooldowns,
                     platform_icon,
                     protection_rules: runtime
                         .protection_rules
@@ -406,7 +395,7 @@ impl AccountStore for PgAdminAccountStore {
                         runtime.in_flight.as_ref(),
                     ),
                     account,
-                    projection,
+                    projection: status.projection,
                 })
             })
             .collect::<AdminStoreResult<Vec<_>>>()?;
@@ -432,13 +421,12 @@ impl AccountStore for PgAdminAccountStore {
             return Ok(None);
         };
         let now = Utc::now();
-        let (projection, model_cooldowns) =
-            super::runtime::account_directory_projection(&record.summary, now.into(), &runtime);
         let account_id = record.summary.id.clone();
         let mut groups = self
             .account_groups_by_account(std::slice::from_ref(&account_id))
             .await?;
         let mut account = admin_account_record(record.summary)?;
+        let status = account.display_status(&runtime, now.into());
         account.groups = groups.remove(&account_id).unwrap_or_default();
         let (default_concurrency, platform_icon): (i64, Option<String>) = sqlx::query_as(
             "select s.max_concurrent_per_account, (select a.platform_icon from provider_accounts a where a.id = $1) from runtime_settings s where s.id = 1",
@@ -459,7 +447,7 @@ impl AccountStore for PgAdminAccountStore {
             )
         })?;
         Ok(Some(AccountPageItem {
-            model_cooldowns,
+            model_cooldowns: status.model_cooldowns,
             platform_icon,
             protection_rules: runtime
                 .protection_rules
@@ -468,7 +456,7 @@ impl AccountStore for PgAdminAccountStore {
                 .unwrap_or_default(),
             capacity: account_capacity(&account, default_concurrency, runtime.in_flight.as_ref()),
             account,
-            projection,
+            projection: status.projection,
         }))
     }
 
@@ -718,27 +706,6 @@ impl AccountStore for PgAdminAccountStore {
                 "invalid provider account ID",
             )
         })?;
-        let mut changed_fields = vec![
-            "enabled".to_owned(),
-            "concurrency_limit".to_owned(),
-            "weight".to_owned(),
-            "groups".to_owned(),
-        ];
-        if command.model_access.is_some() {
-            changed_fields.push("model_access".to_owned());
-        }
-        if command.outbound_proxy.is_some() {
-            changed_fields.push("outbound_proxy".to_owned());
-        }
-        if command.platform_icon.is_some() {
-            changed_fields.push("platform_icon".to_owned());
-        }
-        if command.notes.is_some() {
-            changed_fields.push("notes".to_owned());
-        }
-        if command.name.is_some() {
-            changed_fields.push("name".to_owned());
-        }
         let config_revision = self
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
@@ -759,7 +726,7 @@ impl AccountStore for PgAdminAccountStore {
                     context,
                     MutationAuditOperation::ProviderAccountUpdate,
                     &command.account_id,
-                    changed_fields,
+                    Vec::new(),
                 ),
             })
             .await
@@ -829,28 +796,6 @@ impl AccountStore for PgAdminAccountStore {
         } else {
             "provider_accounts".to_owned()
         };
-        let mut changed_fields = Vec::new();
-        for (changed, field) in [
-            (command.quota_settings.is_some(), "quota_settings"),
-            (
-                command.auto_use_quota_credits.is_some(),
-                "auto_use_quota_credits",
-            ),
-            (command.enabled.is_some(), "enabled"),
-            (command.concurrency_limit.is_some(), "concurrency_limit"),
-            (command.weight.is_some(), "weight"),
-            (command.group_ids.is_some(), "groups"),
-        ] {
-            if changed {
-                changed_fields.push(field.to_owned());
-            }
-        }
-        if command.model_access.is_some() {
-            changed_fields.push("model_access".to_owned());
-        }
-        if command.outbound_proxy.is_some() {
-            changed_fields.push("outbound_proxy".to_owned());
-        }
         let config_revision = self
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
@@ -871,7 +816,7 @@ impl AccountStore for PgAdminAccountStore {
                     context,
                     MutationAuditOperation::ProviderAccountBatchUpdate,
                     &audit_target,
-                    changed_fields,
+                    Vec::new(),
                 ),
             })
             .await

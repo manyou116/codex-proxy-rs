@@ -83,7 +83,7 @@ pub(crate) fn admin_dashboard_observation(
         totals,
         yesterday,
         provider_accounts,
-        runtime_slots: Some(runtime_slots),
+        runtime_slots,
         trend: trend.into_iter().map(admin_request_metric_point).collect(),
         account_usage: account_usage
             .into_iter()
@@ -369,6 +369,8 @@ pub(crate) fn usage_list_record_from_row(
         cost_currency.as_deref(),
     )?;
     Ok(UsageListRecord {
+        rate_limit_headers: get(row, "rate_limit_headers")?,
+        quota_credits_used: false,
         has_upstream_error: get(row, "has_upstream_error")?,
         upstream_error_message: get(row, "upstream_error_message")?,
         retry_after_ms: optional_unsigned(row, "retry_after_ms")?,

@@ -35,8 +35,9 @@ use gateway_admin::{
             CodexDesktopWindowsDownloads,
         },
         client_keys::{
-            ClientKeyListQuery, ClientKeyPage, ClientKeyRecord, ClientKeySecret, DeleteClientKey,
-            NewClientKey, SetClientKeyEnabled, UpdateClientKey,
+            ClientKeyListQuery, ClientKeyOptionsPage, ClientKeyOptionsQuery, ClientKeyPage,
+            ClientKeyRecord, ClientKeySecret, DeleteClientKey, NewClientKey, SetClientKeyEnabled,
+            UpdateClientKey,
         },
         observability::{
             DashboardObservation, DashboardQuery, DecimalAmount, DiagnosticDimension,
@@ -537,7 +538,7 @@ impl gateway_admin::ports::pricing::PricingSource for StaticPricingSource {
             }))
             .expect("rates"),
             long_context: None,
-            has_audio_input_price: false,
+            has_distinct_audio_input_price: false,
         };
         Ok(std::collections::BTreeMap::from([(
             "openai".into(),
@@ -1133,6 +1134,34 @@ impl ClientKeyStore for MemoryClientKeyStore {
             .filter(|key| &key.id == id))
     }
 
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        let items = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|key| {
+                query
+                    .group_id
+                    .as_ref()
+                    .is_none_or(|id| key.groups.iter().any(|group| &group.id == id))
+            })
+            .map(|key| gateway_admin::model::client_keys::ClientKeyOption {
+                id: key.id.clone(),
+                name: key.name.clone(),
+                prefix: key.prefix.clone(),
+                enabled: key.enabled,
+            })
+            .collect();
+        Ok(ClientKeyOptionsPage {
+            items,
+            next_cursor: None,
+        })
+    }
+
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
         Ok(ClientKeyPage {
             config_revision: Revision::new(1).expect("revision"),
@@ -1254,7 +1283,7 @@ impl AccountStore for UnusedStore {
     async fn list_accounts(
         &self,
         _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        _: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
         if let Some(account) = self.account.lock().expect("account").as_ref() {
             let status = account.projection.status;
@@ -1798,10 +1827,14 @@ impl ProviderAdmin for UnusedProvider {
     fn account_capabilities(
         &self,
         _: &ProviderAccountId,
-        _: &str,
+        authentication_kind: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
+        let oauth = authentication_kind == "oauth";
         gateway_admin::model::accounts::ProviderAccountCapabilities {
             credential_export: true,
+            quota: oauth,
+            quota_refresh: oauth,
+            quota_forecast: oauth && matches!(self.kind.as_str(), "openai" | "xai"),
             ..Default::default()
         }
     }
@@ -2046,6 +2079,7 @@ fn test_runtime_settings() -> RuntimeSettings {
             key_queue_timeout_seconds: 30,
             account_queue_timeout_seconds: 30,
             switch_account_on_queue_failure: false,
+            max_same_account_retries: 3,
             max_retry_after_seconds: 240,
             openai_guardian_reserved_concurrency: 0,
             account_affinity: gateway_core::account::AccountAffinity::Relaxed,
@@ -2053,7 +2087,7 @@ fn test_runtime_settings() -> RuntimeSettings {
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: gateway_core::account::SmartSchedulingConfig::default(),
-            quota_reset_window_weights: gateway_core::account::ResetWindowWeights::default(),
+            quota_reset_window_weights: gateway_core::account::QuotaResetConfig::default(),
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
             usage_retention_days: 31,

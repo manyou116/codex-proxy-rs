@@ -1,5 +1,5 @@
 import type { RequestOptions } from '../request'
-import type { AnalyticsMetadata } from './analytics'
+import type { AnalyticsMetadata } from '../types/analytics'
 import { API_BASE_URL } from '../constants'
 import request from '../request'
 
@@ -94,6 +94,7 @@ export interface UsageErrorFacts {
 }
 
 export interface UsageListRecord extends UsageErrorFacts {
+  quotaCreditsUsed: boolean
   platformIcon?: string | null
   logicalOutcome: string
   clientStatusCode: number | null
