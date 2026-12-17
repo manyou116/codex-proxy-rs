@@ -232,6 +232,9 @@ pub(crate) async fn load_admin_account_page(
                             &mut snapshot,
                             now,
                             &ids,
+                            query.sort.is_some_and(|s| {
+                                matches!(s.field, AdminAccountSortField::LastUsedAt)
+                            }),
                         )
                         .await?;
                     (ids, tokens, latest)
