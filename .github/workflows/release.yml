@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
   workflow_dispatch:
     inputs:
       tag:
@@ -20,16 +23,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: zyycn/codex-proxy-rs
 
 jobs:
   release-info:
-    if: ${{ !inputs.index_only && !inputs.recover_latest }}
+    if: ${{ !github.event.deleted && !inputs.index_only && !inputs.recover_latest }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -61,6 +63,7 @@ jobs:
           fetch-depth: 0
 
       - name: Verify release branch and check out the tagged commit
+        if: github.event_name == 'workflow_dispatch'
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
@@ -72,13 +75,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
-        run: ruby .github/scripts/release-metadata.rb outputs "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            ruby .github/scripts/release-metadata.rb outputs "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            exit
+          fi
+          # 自动构建只需要镜像平台和插件清单，不创建 GitHub Release
+          ruby -r ./.github/scripts/release-metadata.rb >> "$GITHUB_OUTPUT" <<'RUBY'
+          tag = ENV['GITHUB_REF_TYPE'] == 'tag' ? ENV.fetch('GITHUB_REF_NAME') : 'dev'
+          abort 'Invalid image tag' unless tag == 'dev' || (tag.size <= 128 && tag.match?(/\Av\d+\.\d+\.\d+(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?\z/))
+          docker = ReleaseMetadata.platforms.select { |p| p['docker'] }
+          version = tag == 'dev' ? "#{YAML.load_file('release/version.yaml').fetch('version')}-dev" : tag.delete_prefix('v')
+          meta = { 'tag' => tag, 'version' => version, 'git_sha' => ENV.fetch('GITHUB_SHA'),
+                   'build_time' => Time.now.utc.iso8601, 'build_type' => 'source',
+                   'docker_matrix' => JSON.generate('include' => docker),
+                   'docker_platforms' => docker.map { |p| p['dockerPlatform'] }.join(',') }
+          ReleaseMetadata.seal_manifest(meta)
+          meta.each { |key, value| puts "#{key}=#{value}" }
+          RUBY
 
       - name: Read build toolchains
         id: toolchains
         run: ruby .github/scripts/toolchains.rb >> "$GITHUB_OUTPUT"
 
       - name: Check reusable backend CI evidence
+        if: github.event_name == 'workflow_dispatch'
         id: quality
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,6 +114,7 @@ jobs:
           retention-days: 7
 
   quality:
+    if: github.event_name == 'workflow_dispatch'
     needs: [release-info]
     uses: ./.github/workflows/_quality.yml
     with:
@@ -103,7 +125,7 @@ jobs:
   backend-validation:
     name: backend-validation (${{ needs.release-info.outputs.run_backend == 'true' && 'current release' || 'reused CI' }})
     needs: [release-info, quality]
-    if: ${{ !cancelled() && needs.release-info.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.release-info.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -126,6 +148,7 @@ jobs:
           fi
 
   windows:
+    if: github.event_name == 'workflow_dispatch'
     needs: release-info
     name: windows-tests (${{ matrix.arch }})
     strategy:
@@ -177,6 +200,7 @@ jobs:
           retention-days: 7
 
   security:
+    if: github.event_name == 'workflow_dispatch'
     needs: release-info
     uses: ./.github/workflows/security.yml
     permissions:
@@ -240,6 +264,7 @@ jobs:
           retention-days: 7
 
   build-binary:
+    if: github.event_name == 'workflow_dispatch'
     name: build-binary (${{ matrix.os }}-${{ matrix.arch }})
     needs: release-info
     strategy:
@@ -276,6 +301,7 @@ jobs:
           retention-days: 7
 
   package-assets:
+    if: github.event_name == 'workflow_dispatch'
     needs: [release-info, frontend, build-docker-binary, build-binary]
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -283,6 +309,7 @@ jobs:
       contents: read
 
     steps:
+      - run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -312,7 +339,9 @@ jobs:
           VERSION: ${{ needs.release-info.outputs.version }}
           DOCKER_VERSION: ${{ needs.release-info.outputs.version }}
           PLATFORM_MATRIX: ${{ needs.release-info.outputs.platform_matrix }}
-        run: ruby .github/scripts/package-release.rb archives
+        run: |
+          sed -i -E "s|ghcr.io/[^}]+:latest|${REGISTRY}/${IMAGE_NAME}:latest|" deploy/compose.yaml
+          ruby .github/scripts/package-release.rb archives
 
       - name: Upload release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -342,6 +371,7 @@ jobs:
       TRIVY_SKIP_VERSION_CHECK: 'true'
 
     steps:
+      - run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -405,7 +435,7 @@ jobs:
             org.opencontainers.image.title=Codex Proxy RS
             org.opencontainers.image.version=${{ needs.release-info.outputs.version }}
             org.opencontainers.image.revision=${{ needs.release-info.outputs.git_sha }}
-            org.opencontainers.image.source=https://github.com/zyycn/codex-proxy-rs
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.release-info.outputs.git_sha }}-${{ matrix.arch }}
 
       - name: Verify exact app image digest
@@ -440,6 +470,9 @@ jobs:
       queue: max
     # 产物准备可与测试重叠，版本标签和 GitHub Release 必须等全部质量与镜像验证通过
     needs: [release-info, backend-validation, windows, security, package-assets, build-docker-image]
+    if: >-
+      !cancelled() && needs.build-docker-image.result == 'success' &&
+      (github.event_name == 'push' || success())
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -449,12 +482,14 @@ jobs:
       attestations: write
 
     steps:
+      - run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-info.outputs.git_sha }}
 
       - name: Download release assets
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
@@ -481,6 +516,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check that the release is unpublished
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release-info.outputs.version }}
@@ -547,7 +583,19 @@ jobs:
           DIGEST: ${{ steps.manifest.outputs.digest }}
         run: cosign sign --yes "${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
 
+      - name: Publish verified push image
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ needs.release-info.outputs.tag }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          image="$REGISTRY/$IMAGE_NAME"
+          tags=(-t "$image:$TAG")
+          if [[ $TAG == v* && $TAG != *-* ]]; then tags+=(-t "$image:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$image@$DIGEST"
+
       - name: Prepare release notes
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           PREVIOUS_TAG: ${{ needs.release-info.outputs.previous_tag }}
@@ -578,11 +626,13 @@ jobs:
           RUBY
 
       - name: Generate release asset provenance
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/release/*
 
       - name: Upload GitHub Release assets
+        if: github.event_name == 'workflow_dispatch'
         id: release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
@@ -599,6 +649,7 @@ jobs:
             dist/release/*
 
       - name: Publish version and advance latest
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.release-info.outputs.version }}
@@ -607,6 +658,7 @@ jobs:
         run: ruby .github/scripts/publish-release.rb
 
       - name: Publish verified channels to main
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.release-info.outputs.version }}
@@ -622,6 +674,7 @@ jobs:
       contents: write
       packages: write
     steps:
+      - run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
