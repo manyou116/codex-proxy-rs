@@ -116,6 +116,7 @@ pub(crate) async fn serve_router(
     router: Router,
     host: &str,
     port: u16,
+    drain_timeout: Duration,
     cancellation: CancellationToken,
     connections: Arc<ConnectionTracker>,
 ) -> Result<(), ServeError> {
@@ -143,10 +144,19 @@ pub(crate) async fn serve_router(
     let _ = stop_accepting.send(());
     if drain {
         tracing::info!(target: "gateway_shutdown", "停止接入，等待在途请求完成");
-        serve.await.map_err(ServeError::Serve)?;
-        // HTTP 升级后由 API 持有 WebSocket，其生命周期超出 Axum 的等待范围
-        while connections.state.value.load(Ordering::Acquire) & ACTIVE_MASK != 0 {
-            connections.state.idle.notified().await;
+        // HTTP 与升级后由 API 持有的 WebSocket 共用一次排空预算
+        let drain_connections = async {
+            serve.await.map_err(ServeError::Serve)?;
+            while connections.state.value.load(Ordering::Acquire) & ACTIVE_MASK != 0 {
+                connections.state.idle.notified().await;
+            }
+            Ok(())
+        };
+        match tokio::time::timeout(drain_timeout, drain_connections).await {
+            Ok(result) => return result,
+            Err(_) => {
+                tracing::warn!(target: "gateway_shutdown", timeout_seconds = drain_timeout.as_secs(), "请求排空超时，取消剩余执行并进入收尾阶段")
+            }
         }
     }
     Ok(())

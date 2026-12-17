@@ -64,6 +64,7 @@ pub fn configuration(directory: &Path) -> HostConfig {
             request_dump_retention_days: 1.0,
         },
         system_update: Default::default(),
+        request_drain_timeout_seconds: 300,
         worker_shutdown_timeout_seconds: 1,
     }
 }

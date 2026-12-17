@@ -209,6 +209,7 @@ impl HostBundle {
             router,
             &self.config.listen.host,
             self.config.listen.port,
+            Duration::from_secs(self.config.request_drain_timeout_seconds),
             self.cancellation.clone(),
             Arc::clone(&self.connections),
         )

@@ -84,7 +84,29 @@ fn sigint_drains_connections_but_flushes_and_joins_workers() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn sigterm_times_out_blocked_http_before_worker_cleanup() {
+    run_in_child(
+        "serve::sigterm_times_out_blocked_http_before_worker_cleanup",
+        shutdown_with_pending_request(ShutdownTrigger::BlockedHttp),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_times_out_upgraded_connection_before_worker_cleanup() {
+    run_in_child(
+        "serve::sigterm_times_out_upgraded_connection_before_worker_cleanup",
+        shutdown_with_pending_request(ShutdownTrigger::BlockedUpgrade),
+    );
+}
+
 enum ShutdownTrigger {
+    #[cfg(unix)]
+    BlockedHttp,
+    #[cfg(unix)]
+    BlockedUpgrade,
     Cancellation,
     SelfRestart,
     #[cfg(unix)]
@@ -97,6 +119,18 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     let address = reservation.local_addr().unwrap();
     let mut config = configuration(directory.path());
     config.listen.port = address.port();
+    let (finish_http, timeout) = match trigger {
+        ShutdownTrigger::Cancellation | ShutdownTrigger::SelfRestart => (false, false),
+        #[cfg(unix)]
+        ShutdownTrigger::Signal(_) => (true, false),
+        #[cfg(unix)]
+        ShutdownTrigger::BlockedHttp => (false, true),
+        #[cfg(unix)]
+        ShutdownTrigger::BlockedUpgrade => (true, true),
+    };
+    if timeout {
+        config.request_drain_timeout_seconds = 1;
+    }
     config.system_update.deployment_mode = "docker".to_owned();
     config.system_update.build_type = "source".to_owned();
     config.system_update.self_restart_enabled = true;
@@ -123,17 +157,21 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     entered.cancelled().await;
     probe.sender.send(7).unwrap();
 
-    #[cfg(unix)]
-    let drain = matches!(trigger, ShutdownTrigger::Signal(_));
-    #[cfg(not(unix))]
-    let drain = false;
+    let started = tokio::time::Instant::now();
     match trigger {
         ShutdownTrigger::Cancellation => cancellation.cancel(),
         ShutdownTrigger::SelfRestart => {
             system.restart(Arc::new(AllowRestart)).await.unwrap();
         }
         #[cfg(unix)]
-        ShutdownTrigger::Signal(signal) => {
+        ShutdownTrigger::Signal(_)
+        | ShutdownTrigger::BlockedHttp
+        | ShutdownTrigger::BlockedUpgrade => {
+            let signal = if let ShutdownTrigger::Signal(signal) = trigger {
+                signal
+            } else {
+                "-TERM"
+            };
             // 真实请求进入后信号监听已被 poll，只向隔离的当前测试子进程发送信号
             assert!(
                 std::process::Command::new("kill")
@@ -144,7 +182,7 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
             );
         }
     }
-    if drain {
+    if finish_http {
         tokio::time::timeout(Duration::from_secs(2), async {
             while !connections.is_draining() {
                 tokio::task::yield_now().await;
@@ -169,10 +207,13 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
             "detached guard is still live"
         );
     }
-    drop(guard);
-    tokio::time::timeout(Duration::from_secs(2), probe.cancelled.cancelled())
+    let _held_until_exit = timeout.then_some(guard);
+    tokio::time::timeout(Duration::from_secs(3), probe.cancelled.cancelled())
         .await
-        .expect("shutdown must not wait for the blocked HTTP request or live guard");
+        .expect("shutdown must be bounded even with a blocked request or live guard");
+    if timeout {
+        assert!(started.elapsed() >= Duration::from_secs(1));
+    }
     assert!(connections.is_draining());
     assert!(connections.try_register().is_err());
 
@@ -188,7 +229,11 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     server.await.unwrap().unwrap();
     assert_eq!(
         *probe.writes.lock().unwrap(),
-        if drain { vec![7, 1, 8] } else { vec![7, 8] }
+        if finish_http {
+            vec![7, 1, 8]
+        } else {
+            vec![7, 8]
+        }
     );
     assert!(probe.finished.is_cancelled());
     drop(client);

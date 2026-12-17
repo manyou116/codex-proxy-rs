@@ -82,8 +82,8 @@ services:
     restart: unless-stopped
     user: '10001:10001'
     init: true
-    # 宽限期需覆盖在途请求、后台收尾（默认 30s）及进程清理余量
-    stop_grace_period: 75s
+    # 预留请求排空 300s、后台收尾 30s 和进程清理 30s
+    stop_grace_period: 360s
     depends_on:
       postgres:
         condition: service_healthy

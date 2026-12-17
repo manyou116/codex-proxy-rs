@@ -105,6 +105,21 @@ fn host_config_resolves_resource_paths_relative_to_configuration() {
 }
 
 #[test]
+fn host_config_rejects_zero_request_drain_window() {
+    let mut config = valid_config();
+    config.request_drain_timeout_seconds = 0;
+    assert!(matches!(
+        config.resolve_and_validate(
+            std::path::Path::new("/srv/gateway"),
+            std::path::Path::new("/srv/gateway/web/dist"),
+        ),
+        Err(gateway_host::ConfigError::InvalidField(
+            "host.request_drain_timeout_seconds"
+        ))
+    ));
+}
+
+#[test]
 fn host_config_rejects_zero_worker_shutdown_window() {
     let mut config = valid_config();
     config.worker_shutdown_timeout_seconds = 0;
@@ -297,6 +312,7 @@ fn valid_config() -> HostConfig {
             request_dump_retention_days: 1.0,
         },
         system_update,
+        request_drain_timeout_seconds: 300,
         worker_shutdown_timeout_seconds: 30,
     }
 }
