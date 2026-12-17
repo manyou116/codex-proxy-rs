@@ -191,6 +191,14 @@ pub struct PageSize(NonZeroU16);
 impl PageSize {
     pub const MAX: u16 = 200;
 
+    /// 账号列表允许一次读取最多 1000 条，不扩大其他管理查询的范围
+    #[must_use]
+    pub fn for_account_list(value: u16) -> Option<Self> {
+        NonZeroU16::new(value)
+            .filter(|size| size.get() <= 1000)
+            .map(Self)
+    }
+
     /// 创建 1 至 200 的页大小
     ///
     /// # Errors

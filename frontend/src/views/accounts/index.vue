@@ -361,6 +361,7 @@ const {
           </ZTable>
           <ZPagination
             v-bind="accountPagination"
+            :page-sizes="[10, 20, 50, 100, 200, 500, 1000]"
             :disabled="loading"
             @current-change="handlePageChange"
             @size-change="handlePageSizeChange"
