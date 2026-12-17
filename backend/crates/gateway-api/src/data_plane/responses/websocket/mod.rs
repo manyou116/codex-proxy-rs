@@ -168,7 +168,9 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         "Responses WebSocket connected"
     );
     let _connection_guard = connection_guard;
-    let cancellation = lifecycle.cancellation().child_token();
+    // 进程停止接入只结束轮次之间的等待，连接断开仍取消正在执行的轮次
+    let draining = lifecycle.cancellation();
+    let cancellation = gateway_core::lifecycle::CancellationToken::new();
     let _connection_cancellation =
         crate::middleware::websocket::CancelOnDrop(Some(cancellation.clone()));
     let mut connection = ResponsesWebSocketConnection::new(
@@ -184,8 +186,9 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
     let mut replay = ConnectionReplaySnapshot::default();
     let mut response_control = ResponseControl::default();
 
-    loop {
+    while !draining.is_cancelled() {
         let event = tokio::select! {
+            () = draining.cancelled() => break,
             event = connection.next_event() => {
                 let Some(event) = event else { break };
                 event
@@ -198,6 +201,9 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                 continue;
             }
         };
+        if draining.is_cancelled() {
+            break;
+        }
         let payload = match event {
             ConnectionEvent::Text(payload) => payload,
             ConnectionEvent::Binary => {

@@ -23,6 +23,7 @@ pub struct ConnectionTracker {
 
 struct ConnectionState {
     value: AtomicUsize,
+    idle: tokio::sync::Notify,
 }
 
 impl ConnectionTracker {
@@ -31,6 +32,7 @@ impl ConnectionTracker {
         Self {
             state: Arc::new(ConnectionState {
                 value: AtomicUsize::new(0),
+                idle: tokio::sync::Notify::new(),
             }),
             cancellation,
         }
@@ -82,7 +84,10 @@ impl ConnectionGuard for ActiveConnection {}
 
 impl Drop for ActiveConnection {
     fn drop(&mut self) {
-        self.state.value.fetch_sub(1, Ordering::AcqRel);
+        if self.state.value.fetch_sub(1, Ordering::AcqRel) == (DRAINING_BIT | 1) {
+            // 只有 serve 等待，最后一个 guard 提前释放时保留唤醒许可
+            self.state.idle.notify_one();
+        }
     }
 }
 
@@ -119,23 +124,35 @@ pub(crate) async fn serve_router(
         .map_err(ServeError::Bind)?;
     tracing::info!(target: "gateway_startup", pid = std::process::id(), host, port, "网关开始监听");
 
-    // 所有关闭入口都停止等待长请求；丢弃 serve 关闭监听，存量连接随进程退出终止
-    // 后台落盘由 Host 的 Worker 关闭阶段独立收尾
+    let (stop_accepting, stopped) = tokio::sync::oneshot::channel::<()>();
     let serve = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    );
-    let result = tokio::select! {
-        biased;
-        () = wait_for_shutdown(&cancellation) => Ok(()),
-        result = serve => result.map_err(ServeError::Serve),
+    )
+    .with_graceful_shutdown(async {
+        let _ = stopped.await;
+    });
+    let serve = std::future::IntoFuture::into_future(serve);
+    tokio::pin!(serve);
+
+    let drain = tokio::select! {
+        result = &mut serve => return result.map_err(ServeError::Serve),
+        drain = wait_for_shutdown(&cancellation) => drain,
     };
     connections.begin_draining();
-    tracing::info!(target: "gateway_shutdown", "停止等待存量连接，后台落盘完成后退出进程");
-    result
+    let _ = stop_accepting.send(());
+    if drain {
+        tracing::info!(target: "gateway_shutdown", "停止接入，等待在途请求完成");
+        serve.await.map_err(ServeError::Serve)?;
+        // HTTP 升级后由 API 持有 WebSocket，其生命周期超出 Axum 的等待范围
+        while connections.state.value.load(Ordering::Acquire) & ACTIVE_MASK != 0 {
+            connections.state.idle.notified().await;
+        }
+    }
+    Ok(())
 }
 
-pub(crate) async fn wait_for_shutdown(cancellation: &CancellationToken) {
+pub(crate) async fn wait_for_shutdown(cancellation: &CancellationToken) -> bool {
     let interrupt = async {
         match tokio::signal::ctrl_c().await {
             Ok(()) => "sigint",
@@ -174,6 +191,7 @@ pub(crate) async fn wait_for_shutdown(cancellation: &CancellationToken) {
     };
     tracing::info!(target: "gateway_shutdown", pid = std::process::id(), reason, "收到关闭请求");
     cancellation.cancel();
+    matches!(reason, "sigterm" | "sigint")
 }
 
 #[derive(Debug, thiserror::Error)]

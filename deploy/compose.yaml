@@ -82,7 +82,7 @@ services:
     restart: unless-stopped
     user: '10001:10001'
     init: true
-    # 不等待存量会话；宽限期需覆盖后台收尾（默认 30s）及进程清理余量
+    # 宽限期需覆盖在途请求、后台收尾（默认 30s）及进程清理余量
     stop_grace_period: 75s
     depends_on:
       postgres:
