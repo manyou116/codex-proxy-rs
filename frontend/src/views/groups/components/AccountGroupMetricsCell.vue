@@ -2,6 +2,7 @@
 import type { Component } from 'vue'
 
 import type { AccountGroup } from '@/api'
+import { ZPopover } from '@codex-proxy/ui'
 import { AlertTriangle, CircleCheck, Grid2X2, Users } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -23,6 +24,7 @@ interface MetricItem {
   value: string | number
   tone: MetricTone
   icon?: Component
+  breakdown?: boolean
 }
 
 const toneClasses: Record<MetricTone, string> = {
@@ -32,6 +34,22 @@ const toneClasses: Record<MetricTone, string> = {
   warning: 'text-z-warning',
   active: 'text-z-success',
 }
+
+const restrictions = computed(() => {
+  const counts = props.group.accountSummary.restrictions
+  const labels = {
+    disabled: t('accounts.fields.deactivated'),
+    error: t('accounts.fields.error'),
+    quotaPaused: t('accounts.quotaSettings.badge'),
+    quotaExhausted: t('accounts.fields.quotaExhausted'),
+    rateLimited: t('accounts.fields.rateLimiting'),
+    errorProtection: t('accounts.status.errorProtection'),
+    pluginPaused: t('accounts.status.pluginPaused'),
+  }
+  return (Object.keys(labels) as (keyof typeof labels)[])
+    .filter(key => counts[key] > 0)
+    .map(key => ({ key, label: labels[key], count: counts[key] }))
+})
 
 const metrics = computed<MetricItem[]>(() => {
   if (props.kind === 'accounts') {
@@ -47,6 +65,7 @@ const metrics = computed<MetricItem[]>(() => {
         value: props.group.accountSummary.limited,
         tone: 'warning',
         icon: AlertTriangle,
+        breakdown: props.group.accountSummary.limited > 0,
       },
       {
         label: t('groups.metrics.total'),
@@ -104,7 +123,24 @@ const metrics = computed<MetricItem[]>(() => {
         <span class="sr-only">{{ metric.label }}</span>
       </dt>
       <dd class="m-0 font-mono font-semibold tabular-nums" :class="toneClasses[metric.tone]">
-        {{ metric.value }}
+        <ZPopover v-if="metric.breakdown" trigger="hover-click" placement="top">
+          <template #reference="{ open }">
+            <button type="button" :aria-expanded="open" aria-haspopup="dialog" :aria-label="`${metric.label} ${metric.value}`" class="cursor-pointer border-0 bg-transparent p-0 text-inherit underline decoration-dotted underline-offset-2">
+              {{ metric.value }}
+            </button>
+          </template>
+          <dl class="m-0 grid min-w-40 grid-cols-[1fr_auto] gap-x-4 gap-y-2 p-3 text-z-sm text-z-text">
+            <template v-for="item in restrictions" :key="item.key">
+              <dt>{{ item.label }}</dt>
+              <dd class="m-0 text-right font-mono tabular-nums">
+                {{ item.count }}
+              </dd>
+            </template>
+          </dl>
+        </ZPopover>
+        <template v-else>
+          {{ metric.value }}
+        </template>
       </dd>
     </div>
   </dl>

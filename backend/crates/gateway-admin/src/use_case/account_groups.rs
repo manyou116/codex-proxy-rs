@@ -112,7 +112,18 @@ impl DefaultAccountGroupService {
                 Default::default()
             }
         };
-        project_group_runtime(records, &members, &runtime, self.upstream_info.as_deref());
+        let pauses = self
+            .published_snapshot
+            .snapshot_for_diagnostics()
+            .and_then(|s| s.extensions().map(|e| e.scheduler_pauses()))
+            .unwrap_or_default();
+        project_group_runtime(
+            records,
+            &members,
+            &runtime,
+            &pauses,
+            self.upstream_info.as_deref(),
+        );
         Ok(())
     }
 
@@ -234,9 +245,11 @@ fn project_group_runtime(
     records: &mut [AccountGroupRecord],
     members: &[AccountGroupMemberFact],
     runtime: &crate::model::accounts::AccountRuntimeSnapshot,
+    pauses: &gateway_core::routing::extensions::SchedulerPauses,
     upstream: Option<&dyn crate::ports::peer::PeerUpstreamService>,
 ) {
     let now = SystemTime::now();
+    let now_ms = chrono::DateTime::<chrono::Utc>::from(now).timestamp_millis();
     let mut status_by_account = BTreeMap::new();
     let mut slots_by_account = BTreeMap::new();
     let mut accounts_by_group = BTreeMap::<&str, Vec<&str>>::new();
@@ -245,7 +258,7 @@ fn project_group_runtime(
         status.cooldown = runtime.cooldown.get(&member.account_id).copied();
         status_by_account
             .entry(member.account_id.as_str())
-            .or_insert_with(|| resolve_account_status(&status, now).status);
+            .or_insert_with(|| resolve_account_status(&status, now));
         slots_by_account
             .entry(member.account_id.as_str())
             .or_insert_with(|| {
@@ -265,14 +278,41 @@ fn project_group_runtime(
         let account_ids = accounts_by_group
             .get(record.id.as_str())
             .map_or(&[][..], Vec::as_slice);
-        let available_ids = account_ids
-            .iter()
-            .copied()
-            .filter(|account_id| status_by_account.get(account_id) == Some(&AccountStatus::Normal))
-            .collect::<Vec<_>>();
+        let mut restrictions = crate::model::account_groups::AccountGroupRestrictions::default();
+        let mut next_plugin_resume_ms: Option<i64> = None;
+        let mut available_ids = Vec::new();
+        for &id in account_ids {
+            let projection = &status_by_account[id];
+            match projection.status {
+                AccountStatus::Normal => {
+                    if let Some(pause) = pauses.active(id, now_ms) {
+                        restrictions.plugin_paused += 1;
+                        next_plugin_resume_ms = Some(
+                            next_plugin_resume_ms.map_or(pause.until_ms, |t| t.min(pause.until_ms)),
+                        );
+                    } else {
+                        available_ids.push(id);
+                    }
+                }
+                AccountStatus::RateLimited
+                    if projection
+                        .cooldown
+                        .is_some_and(|c| c.kind.is_error_protection()) =>
+                {
+                    restrictions.error_protection += 1
+                }
+                AccountStatus::RateLimited => restrictions.rate_limited += 1,
+                AccountStatus::Disabled => restrictions.disabled += 1,
+                AccountStatus::QuotaPaused => restrictions.quota_paused += 1,
+                AccountStatus::QuotaExhausted => restrictions.quota_exhausted += 1,
+                AccountStatus::Error => restrictions.error += 1,
+            }
+        }
         let total = u64::try_from(account_ids.len()).unwrap_or(u64::MAX);
         let available = u64::try_from(available_ids.len()).unwrap_or(u64::MAX);
         record.account_summary = AccountGroupAccountSummary {
+            restrictions,
+            next_plugin_resume_ms,
             available,
             limited: total.saturating_sub(available),
             total,

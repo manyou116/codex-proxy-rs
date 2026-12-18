@@ -288,18 +288,21 @@ const {
             </template>
 
             <template #status="{ row }">
-              <AccountStatusBadge
-                :quota="row.quota"
-                :status="row.status"
-                :error-reason="row.errorReason"
-                :error-message="row.errorMessage"
-                :rate-limit-recovery-display="row.quota.rateLimitRecoveryDisplay"
-                :rate-limit-reason="row.quota.rateLimitReason"
-                :protection-rules="row.quota.protectionRules"
-                :recovery-probe-required="row.quota.recoveryProbeRequired"
-                :next-refresh-at="row.nextRefreshAt"
-                :next-refresh-at-display="row.nextRefreshAtDisplay"
-              />
+              <div class="flex flex-col items-center gap-1">
+                <AccountStatusBadge
+                  :scheduler-pause="row.schedulerPause"
+                  :quota="row.quota"
+                  :status="row.status"
+                  :error-reason="row.errorReason"
+                  :error-message="row.errorMessage"
+                  :rate-limit-recovery-display="row.quota.rateLimitRecoveryDisplay"
+                  :rate-limit-reason="row.quota.rateLimitReason"
+                  :protection-rules="row.quota.protectionRules"
+                  :recovery-probe-required="row.quota.recoveryProbeRequired"
+                  :next-refresh-at="row.nextRefreshAt"
+                  :next-refresh-at-display="row.nextRefreshAtDisplay"
+                />
+              </div>
             </template>
 
             <template #planType="{ row }">

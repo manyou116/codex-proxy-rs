@@ -733,6 +733,9 @@
       "upstreamDeclined": "The upstream service did not reset the quota: {code}"
     },
     "status": {
+      "pluginPaused": "Plugin pause",
+      "pauseSource": "Scheduler: {plugin}",
+      "pausedSince": "Paused at",
       "accountStatus": "Account status",
       "refreshRetry": "Refresh retry",
       "recommendedAction": "Recommended Action",

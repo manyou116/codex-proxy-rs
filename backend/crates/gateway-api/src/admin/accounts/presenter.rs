@@ -70,6 +70,7 @@ pub(super) fn account_view(
     time: crate::time::TimePresenter,
 ) -> AccountView {
     let AccountDirectoryItem {
+        scheduler_pause,
         daybreak,
         schedule_duty,
         model_cooldowns,
@@ -112,6 +113,17 @@ pub(super) fn account_view(
         })
         .collect();
     AccountView {
+        scheduler_pause: scheduler_pause.and_then(|pause| {
+            let started = DateTime::from_timestamp_millis(pause.started_at_ms)?;
+            let until = DateTime::from_timestamp_millis(pause.until_ms)?;
+            Some(super::wire::SchedulerPauseView {
+                plugin_id: pause.plugin_id,
+                reason: pause.reason,
+                started_at_display: time.datetime(&started),
+                until: time.rfc3339(&until),
+                until_display: time.datetime(&until),
+            })
+        }),
         daybreak,
         schedule_duty,
         platform_icon,

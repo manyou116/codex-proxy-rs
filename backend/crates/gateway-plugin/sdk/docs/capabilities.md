@@ -682,6 +682,25 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 {"decision":"delegate_filtered","exclude_account_ids":["acct_example"]}
 ```
 
+**展示持续暂停**：只有未限定 Key、账号分组、Provider 或模型的全局 `scheduler` 实例，才能在 `Scheduling`、`Maintenance` 或 `Management` 调用中使用 `call.host.publish_scheduler_pauses(&pauses).await?`。这是一份管理端展示快照，不替代 `DelegateFiltered`，插件仍须在每次调度时从同一份暂停名单过滤当前候选。不要把仅对当前请求生效的排除上报为整号暂停
+
+```rust,ignore
+use gateway_plugin_sdk::call::policy::SchedulerPause;
+
+// 将插件维护的全量暂停名单上报给当前网关实例
+let pauses = [SchedulerPause {
+    account_id: account_id.to_owned(),
+    reason: "达到使用频率限制".into(),
+    started_at_ms: now_ms,
+    until_ms: now_ms + 1_800_000,
+}];
+call.host.publish_scheduler_pauses(&pauses).await?;
+```
+
+回调 `host.scheduler.publish_pauses` 的控制参数为 `{}`，载荷为上述数组的 JSON，成功返回 `{}` 和 JSON `null` 载荷。时间为 Unix 毫秒，开始时间不得晚于当前时间，结束时间须晚于开始时间。原因仅允许面向管理员的非空文本，最多 512 字节，不含控制字符、密钥或原始请求。来源由宿主确定
+
+每次调用原子替换当前实例快照，传 `&[]` 清空。已过期条目忽略，重复有效 ID 或非法输入拒绝整批并保留原快照。插件应串行发布完整名单，变更和提前恢复时重新上报；新进程启动后在首次维护或调度时重报。状态仅存于本机当前运行实例，不跨进程同步，停用或替换实例后新查询不再使用旧快照
+
 `observer` v2 通过 `methods::OBSERVE` 接收 `call::observation::Event`，固定绑定 `observation/observe`。
 每条绑定以 `event` 选择 `request_completed` 或 `websocket_response`，可分别配置请求范围；同一实例每种事件至多一条绑定，两类绑定使用相同 `order`。
 事件选择只决定是否投递，不裁剪字段

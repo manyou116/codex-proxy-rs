@@ -161,6 +161,13 @@ export interface AccountProxySummary {
 }
 
 export interface Account {
+  schedulerPause?: {
+    pluginId: string
+    reason: string
+    startedAtDisplay: string
+    until: string
+    untilDisplay: string
+  }
   daybreak?: DaybreakTier[]
   scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
   platformIcon?: string | null

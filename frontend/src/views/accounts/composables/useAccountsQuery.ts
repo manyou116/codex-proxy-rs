@@ -5,6 +5,7 @@ import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getAccounts } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
+import { useSchedulerPauseRefresh } from '@/composables/useSchedulerPauseRefresh'
 import { useTableSort } from '@/composables/useTableSort'
 import { accountColumns } from '../constants'
 
@@ -41,6 +42,13 @@ export function useAccountsQuery() {
       accountSummary.value = result.summary
     },
   })
+
+  useSchedulerPauseRefresh(
+    () => Math.min(...query.items.value.map(account => account.schedulerPause
+      ? Date.parse(account.schedulerPause.until)
+      : Infinity)),
+    query,
+  )
 
   const accountPagination = computed(() => ({
     currentPage: query.page.value,

@@ -32,9 +32,35 @@ impl ExtensionSetId {
     }
 }
 
+/// 全局调度插件声明的整号暂停，仅供管理面展示，不修改原生资格或已有租约
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchedulerPause {
+    pub plugin_id: String,
+    pub reason: String,
+    pub started_at_ms: i64,
+    pub until_ms: i64,
+}
+
+/// 一次目录查询持有同一份只读快照，按查询时刻判定到期
+#[derive(Clone, Default)]
+pub struct SchedulerPauses(pub Arc<HashMap<String, SchedulerPause>>);
+
+impl SchedulerPauses {
+    #[must_use]
+    pub fn active(&self, account_id: &str, now_ms: i64) -> Option<&SchedulerPause> {
+        self.0
+            .get(account_id)
+            .filter(|pause| (pause.started_at_ms..pause.until_ms).contains(&now_ms))
+    }
+}
+
 /// 发布视图及在途请求持有引用；准备器只能用非拥有索引查找代次
 pub trait ExtensionSetLease: Send + Sync {
     fn is_ready(&self) -> bool;
+
+    fn scheduler_pauses(&self) -> SchedulerPauses {
+        SchedulerPauses::default()
+    }
 
     /// 与集合一起冻结的目录事实，读取不调用插件进程
     fn model_aliases(&self) -> &[ContributedModelAlias] {
@@ -83,6 +109,11 @@ impl ExtensionSetReference {
     pub const fn id(&self) -> &ExtensionSetId {
         &self.id
     }
+    #[must_use]
+    pub fn scheduler_pauses(&self) -> SchedulerPauses {
+        self.lease.scheduler_pauses()
+    }
+
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.lease.is_ready()

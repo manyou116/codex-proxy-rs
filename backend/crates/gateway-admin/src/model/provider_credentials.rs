@@ -1353,6 +1353,7 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
+    pub scheduler_pause: Option<gateway_core::routing::extensions::SchedulerPause>,
     /// 只返回确认过的档位，逐模型资格由账号模型目录提供
     pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,

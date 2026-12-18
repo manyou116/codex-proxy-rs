@@ -54,6 +54,21 @@ pub(crate) struct AccountSchedulerEntry {
     failure_policy: PluginFailurePolicy,
 }
 
+impl PolicyEntry {
+    pub(crate) fn scheduler_pauses(
+        &self,
+    ) -> Option<gateway_core::routing::extensions::SchedulerPauses> {
+        let Self::Scheduler(entry) = self else {
+            return None;
+        };
+        let invocation = entry.invocation.as_ref()?;
+        if !invocation.session.is_ready() {
+            return None;
+        }
+        invocation.callbacks.scheduler_pauses()
+    }
+}
+
 pub(crate) fn validate_bindings(
     manifest: &Manifest,
     bindings: &[PluginCapabilityBinding],

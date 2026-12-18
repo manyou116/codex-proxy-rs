@@ -68,6 +68,7 @@ impl CallbackHandler for PluginCallbacks {
         let http = self.http.clone();
         let network = self.network.clone();
         let maximum_payload = self.maximum_payload;
+        let scheduler = self.scheduler.clone();
         let log = self.log.clone();
         let private_state = self.private_state.clone();
         let accounts = self.accounts.clone();
@@ -92,6 +93,13 @@ impl CallbackHandler for PluginCallbacks {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if state.closed || call.deadline.is_elapsed() {
                     return Err(denied());
+                }
+                if method == gateway_plugin_sdk::call::policy::PUBLISH_PAUSES {
+                    return scheduler.as_ref().ok_or_else(denied)?.publish(
+                        context.stage,
+                        params,
+                        &payload,
+                    );
                 }
                 if method == host::LOG {
                     return log.record(&context, params, &payload);

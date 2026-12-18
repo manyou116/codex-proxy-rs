@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountErrorReason, AccountProtectionRule, AccountQuota, AccountStatus } from '@/api'
+import type { Account, AccountErrorReason, AccountProtectionRule, AccountQuota, AccountStatus } from '@/api'
 
 import { ZPopover, ZScrollbar } from '@codex-proxy/ui'
 import { computed } from 'vue'
@@ -10,6 +10,7 @@ import { useStatusClock } from './useStatusClock'
 
 const props = withDefaults(
   defineProps<{
+    schedulerPause?: Account['schedulerPause']
     quota?: AccountQuota
     status: AccountStatus
     errorReason?: AccountErrorReason | null
@@ -38,6 +39,21 @@ const props = withDefaults(
 const { t } = useI18n({ useScope: 'global' })
 
 const now = useStatusClock()
+const pause = computed(() => {
+  const entry = props.schedulerPause
+  if (!entry)
+    return null
+  const seconds = Math.ceil((Date.parse(entry.until) - now.value.getTime()) / 1000)
+  if (!(seconds > 0))
+    return null
+  const parts = [Math.floor(seconds / 60) % 60, seconds % 60]
+  if (seconds >= 3600)
+    parts.unshift(Math.floor(seconds / 3600))
+  return {
+    ...entry,
+    remaining: parts.map(value => String(value).padStart(2, '0')).join(':'),
+  }
+})
 const presentation = computed(() =>
   resolveAccountStatusPresentation({
     quota: props.quota,
@@ -56,7 +72,27 @@ const presentation = computed(() =>
 </script>
 
 <template>
-  <ZPopover :disabled="!presentation.hasDetail" trigger="hover-click" placement="right" :offset="12">
+  <ZPopover v-if="pause" trigger="hover-click" placement="right" :offset="12">
+    <template #reference="{ open }">
+      <button type="button" :aria-expanded="open" aria-haspopup="dialog" class="inline-flex cursor-pointer flex-col items-center gap-1 border-0 bg-transparent p-0 text-z-xs leading-tight font-emphasis text-z-purple-text">
+        <span>{{ t('accounts.status.pluginPaused') }}</span>
+        <span class="font-mono tabular-nums">{{ pause.remaining }}</span>
+      </button>
+    </template>
+    <section class="grid w-72 gap-2 p-3 text-z-sm text-z-text">
+      <strong class="wrap-anywhere">{{ t('accounts.status.pauseSource', { plugin: pause.pluginId }) }}</strong>
+      <p class="m-0 wrap-anywhere">
+        {{ pause.reason }}
+      </p>
+      <div class="flex justify-between gap-2 text-z-text-secondary">
+        <span>{{ t('accounts.status.pausedSince') }}</span><span>{{ pause.startedAtDisplay }}</span>
+      </div>
+      <div class="flex justify-between gap-2 text-z-text-secondary">
+        <span>{{ t('accounts.status.expectedToRecover') }}</span><span>{{ pause.untilDisplay }}</span>
+      </div>
+    </section>
+  </ZPopover>
+  <ZPopover v-if="!pause || status !== 'normal' || presentation.hasDetail" :disabled="!presentation.hasDetail" trigger="hover-click" placement="right" :offset="12">
     <template #reference="{ open }">
       <component
         :is="presentation.hasDetail ? 'button' : 'span'"

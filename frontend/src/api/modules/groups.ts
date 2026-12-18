@@ -12,6 +12,8 @@ export interface AccountGroupRef {
 }
 
 export interface AccountGroupAccountSummary {
+  restrictions: Record<'disabled' | 'error' | 'quotaPaused' | 'quotaExhausted' | 'rateLimited' | 'errorProtection' | 'pluginPaused', number>
+  nextPluginResumeMs: number | null
   available: number
   limited: number
   total: number

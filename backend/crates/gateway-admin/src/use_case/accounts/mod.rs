@@ -536,23 +536,29 @@ impl DefaultAccountsService {
             .await?
             .remove(&stored.account.id);
         let usage = resolve_account_usage(&quota, rolling_usage, api_key_usage, lookback);
-        let schedule_duty = self
-            .published
-            .snapshot_for_diagnostics()
-            .and_then(|snapshot| {
-                snapshot.account_schedule_duty(
-                    account_id,
-                    std::time::SystemTime::now(),
-                    quota.shift_usage,
-                )
+        let published = self.published.snapshot_for_diagnostics();
+        let pause = published
+            .as_ref()
+            .and_then(|s| s.extensions())
+            .and_then(|e| {
+                e.scheduler_pauses()
+                    .active(account_id.as_str(), Utc::now().timestamp_millis())
+                    .cloned()
             });
+        let schedule_duty = published.as_ref().and_then(|snapshot| {
+            snapshot.account_schedule_duty(
+                account_id,
+                std::time::SystemTime::now(),
+                quota.shift_usage,
+            )
+        });
         Ok(self.directory_item(
             account_id,
             stored,
             Some(provider.as_ref()),
             quota,
             usage,
-            schedule_duty,
+            (schedule_duty, pause),
         ))
     }
 
@@ -563,7 +569,10 @@ impl DefaultAccountsService {
         provider: Option<&dyn ProviderAdmin>,
         quota: ProviderQuota,
         (usage, usage_period): SelectedUsage,
-        schedule_duty: Option<ScheduleDuty>,
+        (schedule_duty, scheduler_pause): (
+            Option<ScheduleDuty>,
+            Option<gateway_core::routing::extensions::SchedulerPause>,
+        ),
     ) -> AccountDirectoryItem {
         let (capabilities, daybreak) = provider
             .map(|provider| {
@@ -579,6 +588,7 @@ impl DefaultAccountsService {
             })
             .unwrap_or_default();
         AccountDirectoryItem {
+            scheduler_pause,
             capabilities,
             daybreak,
             schedule_duty,
@@ -700,6 +710,11 @@ impl AccountsService for DefaultAccountsService {
             .await?;
         let mut api_key_usage = self.load_api_key_usage(&page.items, &quotas).await?;
         let published = self.published.snapshot_for_diagnostics();
+        let pauses = published
+            .as_ref()
+            .and_then(|s| s.extensions())
+            .map(|e| e.scheduler_pauses())
+            .unwrap_or_default();
         let mut items = Vec::with_capacity(page.items.len());
         for (mut item, quota) in page.items.into_iter().zip(quotas) {
             let id = ProviderAccountId::new(item.account.id.clone())
@@ -727,7 +742,10 @@ impl AccountsService for DefaultAccountsService {
                 provider.as_deref(),
                 quota,
                 usage,
-                schedule_duty,
+                (
+                    schedule_duty,
+                    pauses.active(id.as_str(), now.timestamp_millis()).cloned(),
+                ),
             ));
         }
         Ok(AccountDirectoryPage {

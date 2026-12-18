@@ -2128,6 +2128,8 @@ fn next_revision(revision: Revision) -> Revision {
 
 fn account_summary(available: u64, limited: u64, total: u64) -> AccountGroupAccountSummary {
     AccountGroupAccountSummary {
+        restrictions: Default::default(),
+        next_plugin_resume_ms: None,
         available,
         limited,
         total,

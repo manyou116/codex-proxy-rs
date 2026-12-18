@@ -733,6 +733,9 @@
       "upstreamDeclined": "上游未执行额度重置：{code}"
     },
     "status": {
+      "pluginPaused": "插件暂停",
+      "pauseSource": "调度插件：{plugin}",
+      "pausedSince": "暂停时间",
       "accountStatus": "账号状态",
       "refreshRetry": "刷新重试",
       "recommendedAction": "建议操作",

@@ -733,6 +733,9 @@
       "upstreamDeclined": "上游未執行額度重置：{code}"
     },
     "status": {
+      "pluginPaused": "外掛暫停",
+      "pauseSource": "排程外掛：{plugin}",
+      "pausedSince": "暫停時間",
       "accountStatus": "賬號狀態",
       "refreshRetry": "刷新重試",
       "recommendedAction": "建議操作",

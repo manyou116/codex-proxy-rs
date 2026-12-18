@@ -32,6 +32,7 @@ pub(crate) struct PluginCallbackPorts {
 }
 
 pub(crate) struct PluginCallbacks {
+    pub(super) scheduler: Option<Arc<super::scheduler::PausePublisher>>,
     pub(super) usage: Arc<super::usage::UsagePorts>,
     pub(crate) registration_body_limit: Option<usize>,
     pub(super) services: Arc<services::ServicePorts>,
@@ -67,6 +68,7 @@ impl PluginCallbacks {
     ) -> Result<Self, AdminError> {
         let clients = Arc::new(client::PluginClients::new(ports.clients));
         Ok(Self {
+            scheduler: super::scheduler::PausePublisher::for_instance(instance, manifest)?,
             usage: ports.usage,
             registration_body_limit: None,
             services: ports.services,

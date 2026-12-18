@@ -5,6 +5,17 @@ use crate::{PluginFault, call::data};
 use super::{HostClient, payload_call};
 
 impl HostClient {
+    /// 全量替换当前全局调度器的暂停展示快照，空切片清空，实际过滤仍由调度器决定
+    ///
+    /// # Errors
+    /// 绑定范围不允许、快照无效或调用已取消时返回错误
+    pub async fn publish_scheduler_pauses(
+        &self,
+        pauses: &[crate::call::policy::SchedulerPause],
+    ) -> Result<(), PluginFault> {
+        payload_call(self, crate::call::policy::PUBLISH_PAUSES, pauses).await
+    }
+
     /// 通过宿主入口认证计划校验凭据并取得执行身份，不执行模型或记录使用事实
     ///
     /// # Errors

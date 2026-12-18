@@ -610,6 +610,8 @@ fn group_record(row: &sqlx::postgres::PgRow) -> StoreResult<AccountGroupRecord> 
         provider_counts,
         client_key_count: count_value(row, "client_key_count")?,
         account_summary: AccountGroupAccountSummary {
+            restrictions: Default::default(),
+            next_plugin_resume_ms: None,
             available: 0,
             limited: 0,
             total: 0,

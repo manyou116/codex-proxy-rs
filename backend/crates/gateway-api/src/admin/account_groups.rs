@@ -159,6 +159,8 @@ struct AccountGroupView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupAccountSummaryView {
+    restrictions: gateway_admin::model::account_groups::AccountGroupRestrictions,
+    next_plugin_resume_ms: Option<i64>,
     available: u64,
     limited: u64,
     total: u64,
@@ -206,6 +208,8 @@ impl From<(AccountGroupRecord, crate::time::TimePresenter)> for AccountGroupView
 
 fn account_summary_view(summary: AccountGroupAccountSummary) -> AccountGroupAccountSummaryView {
     AccountGroupAccountSummaryView {
+        restrictions: summary.restrictions,
+        next_plugin_resume_ms: summary.next_plugin_resume_ms,
         available: summary.available,
         limited: summary.limited,
         total: summary.total,

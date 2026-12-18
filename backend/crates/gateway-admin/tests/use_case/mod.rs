@@ -92,6 +92,7 @@ use gateway_core::{
 use std::collections::BTreeMap;
 
 pub(super) struct AdminHarness {
+    published: gateway_core::runtime::RuntimeSnapshotHandle,
     default_password: String,
     session_ttl_minutes: u64,
     client_session_ttl_minutes: u64,
@@ -120,6 +121,7 @@ impl AdminHarness {
     pub(super) fn new() -> Self {
         let unavailable = Arc::new(UnavailableStore);
         Self {
+            published: Default::default(),
             default_password: "strong-test-password".to_owned(),
             session_ttl_minutes: 60,
             client_session_ttl_minutes: 1_440,
@@ -303,7 +305,7 @@ impl AdminHarness {
                 service_middleware: self.service_middleware,
                 plugin_preparation: Arc::new(plugins::TestPluginPorts),
                 plugin_management: Arc::new(plugins::TestPluginPorts),
-                published_snapshot: gateway_core::runtime::RuntimeSnapshotHandle::default(),
+                published_snapshot: self.published,
                 plugin_inspector: self.plugin_inspector,
                 plugin_distribution: Arc::new(plugins::TestPluginPorts),
                 pricing_source: Arc::new(UnavailablePricingSource),

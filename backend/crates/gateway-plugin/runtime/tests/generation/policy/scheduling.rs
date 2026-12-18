@@ -102,6 +102,7 @@ async fn scheduler_filter_contract_covers_busy_candidates_and_rejects_out_of_sco
                 },
             )
             .await;
+        assert!(generation.scheduler_pauses().0.is_empty());
         match expected {
             "filtered" => assert!(matches!(result, Err(AccountPolicyError::Filtered))),
             "fault" => assert!(matches!(result, Err(AccountPolicyError::Fault))),
@@ -124,6 +125,56 @@ async fn scheduler_filter_contract_covers_busy_candidates_and_rejects_out_of_sco
         assert_eq!(candidates[1]["session_bound"], false);
         assert_eq!(candidates[1]["role"], "ordinary");
         drop(policy);
+        drop(generation);
+        super::super::wait_until_empty(cache.path()).await;
+    }
+}
+
+#[tokio::test]
+async fn scheduler_pause_snapshot_is_explicit_scoped_atomic_and_expires() {
+    for scoped in [true, false] {
+        let mut scope = binding(
+            SCHEDULER_CONTRIBUTION,
+            "scheduling",
+            0,
+            PluginFailurePolicy::Reject,
+        );
+        if scoped {
+            scope.provider_ids.push("example".into());
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let pause = serde_json::json!({"account_id":"acct_high", "reason":"rest", "started_at_ms":now, "until_ms":now+60000});
+        let (cache, runtime) = setup(vec![InstanceFixture {
+            id: "scheduler",
+            configuration: serde_json::json!({
+                "schedule_decision":{"decision":"delegate_filtered", "exclude_account_ids":["acct_high"]},
+                "pause_snapshots":{"req_set":[pause],"req_invalid":[pause,pause],"req_clear":[]}
+            }), bindings: vec![scope],
+        }]).await;
+        let generation = prepare(&runtime).await;
+        let candidates = [candidate("acct_high", 100), candidate("acct_low", 10)];
+        for request in ["req_set", "req_invalid", "req_clear"] {
+            let result = policy_context(&runtime, generation.clone(), request)
+                .select_account(
+                    NonZeroU32::MIN,
+                    &ProviderKind::new("example").unwrap(),
+                    None,
+                    &candidates,
+                    &mut selection_context(),
+                    Default::default(),
+                )
+                .await;
+            let snapshot = generation.scheduler_pauses();
+            assert_eq!(result.is_err(), scoped || request == "req_invalid");
+            if scoped || request == "req_clear" {
+                assert!(snapshot.0.is_empty());
+            } else {
+                let entry = snapshot.active("acct_high", now).unwrap();
+                assert_eq!(entry.reason, "rest");
+                assert_eq!(entry.plugin_id, "test.example");
+                assert!(snapshot.active("acct_high", now + 60000).is_none());
+            }
+        }
         drop(generation);
         super::super::wait_until_empty(cache.path()).await;
     }

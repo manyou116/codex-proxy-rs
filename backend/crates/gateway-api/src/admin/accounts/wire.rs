@@ -241,10 +241,22 @@ pub struct AccountSummaryView {
     pub error: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulerPauseView {
+    pub plugin_id: String,
+    pub reason: String,
+    pub started_at_display: String,
+    pub until: String,
+    pub until_display: String,
+}
+
 /// 一条安全账号视图
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduler_pause: Option<SchedulerPauseView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     #[serde(skip_serializing_if = "Option::is_none")]

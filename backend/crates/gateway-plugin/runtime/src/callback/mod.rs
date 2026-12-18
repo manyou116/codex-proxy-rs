@@ -22,6 +22,7 @@ mod proxies;
 mod replay;
 pub(crate) mod request_limits;
 mod resources;
+mod scheduler;
 mod scope;
 pub(crate) mod services;
 pub(crate) mod upstream;

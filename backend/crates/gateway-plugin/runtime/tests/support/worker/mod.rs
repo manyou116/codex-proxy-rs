@@ -985,6 +985,21 @@ impl Peer {
                 let request: gateway_plugin_sdk::call::policy::AccountScheduleRequest =
                     serde_json::from_value(params).unwrap();
                 self.append_observation_marker("schedule_marker", &json!({"request":request}));
+                if let Some(pauses) = self.configuration["pause_snapshots"].get(&request.request_id)
+                {
+                    let result = self
+                        .callback_payload(
+                            id,
+                            gateway_plugin_sdk::call::policy::PUBLISH_PAUSES,
+                            json!({}),
+                            serde_json::to_vec(pauses).unwrap(),
+                        )
+                        .await;
+                    if let Err(error) = result {
+                        self.send(Message::Error { id, error }, vec![]).await;
+                        return;
+                    }
+                }
                 if let Some(delay) = self.configuration["schedule_delay_ms"].as_u64() {
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                 }

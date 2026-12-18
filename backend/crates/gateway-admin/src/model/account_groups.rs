@@ -56,9 +56,24 @@ impl AccountGroupColor {
     }
 }
 
+/// 每个受限成员只归入一种原因，原生状态优先于插件暂停
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountGroupRestrictions {
+    pub disabled: u64,
+    pub error: u64,
+    pub quota_paused: u64,
+    pub quota_exhausted: u64,
+    pub rate_limited: u64,
+    pub error_protection: u64,
+    pub plugin_paused: u64,
+}
+
 /// 当前观测时刻的分组成员可用性
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccountGroupAccountSummary {
+    pub restrictions: AccountGroupRestrictions,
+    pub next_plugin_resume_ms: Option<i64>,
     pub available: u64,
     pub limited: u64,
     pub total: u64,

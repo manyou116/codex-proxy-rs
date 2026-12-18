@@ -77,6 +77,11 @@ async fn group_query_service_enriches_only_current_page_members_with_runtime_fac
     assert_eq!(
         group.account_summary,
         AccountGroupAccountSummary {
+            restrictions: gateway_admin::model::account_groups::AccountGroupRestrictions {
+                rate_limited: 1,
+                ..Default::default()
+            },
+            next_plugin_resume_ms: None,
             available: 1,
             limited: 1,
             total: 2,
@@ -89,6 +94,85 @@ async fn group_query_service_enriches_only_current_page_members_with_runtime_fac
             total_slots: Some(4),
         }
     );
+}
+
+#[tokio::test]
+async fn global_pauses_remove_only_available_capacity_and_never_double_count() {
+    use gateway_core::routing::extensions::{
+        ExtensionSetId, ExtensionSetLease, ExtensionSetReference, SchedulerPause, SchedulerPauses,
+    };
+    struct Paused(SchedulerPauses);
+    impl ExtensionSetLease for Paused {
+        fn is_ready(&self) -> bool {
+            true
+        }
+        fn scheduler_pauses(&self) -> SchedulerPauses {
+            self.0.clone()
+        }
+    }
+    let now = Utc::now().timestamp_millis();
+    for active in [false, true] {
+        let until = if active { now + 60000 } else { now - 1 };
+        let pauses = SchedulerPauses(Arc::new(
+            ["acct_available", "acct_limited"]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id.to_owned(),
+                        SchedulerPause {
+                            plugin_id: "test.example".into(),
+                            reason: "pause".into(),
+                            started_at_ms: now - 1000,
+                            until_ms: until,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let snapshot = gateway_core::routing::RuntimeSnapshot::new(
+            gateway_core::routing::ConfigRevision::new(1).unwrap(),
+            gateway_core::settings::SettingsValues::new(
+                1,
+                "round_robin",
+                BTreeMap::new(),
+                None,
+                None,
+            ),
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap()
+        .with_extensions(Some(ExtensionSetReference::new(
+            ExtensionSetId::new("test".into()).unwrap(),
+            Arc::new(Paused(pauses)),
+        )));
+        let mut harness = AdminHarness::new()
+            .account_groups(Arc::new(FakeGroupStore::default()))
+            .account_runtime(Arc::new(FakeRuntimeStore::default()));
+        harness.published = gateway_core::runtime::RuntimeSnapshotHandle::new(snapshot);
+        let service = harness.build().await;
+        let page = service
+            .account_groups()
+            .list(AccountGroupListQuery {
+                page: 1,
+                page_size: PageSize::new(20).unwrap(),
+                search: None,
+                enabled: None,
+            })
+            .await
+            .unwrap();
+        let group = &page.items[0];
+        let summary = group.account_summary;
+        assert_eq!(summary.total, 2);
+        assert_eq!(summary.available, u64::from(!active));
+        assert_eq!(summary.limited, 1 + u64::from(active));
+        assert_eq!(summary.restrictions.rate_limited, 1);
+        assert_eq!(summary.restrictions.plugin_paused, u64::from(active));
+        assert_eq!(summary.next_plugin_resume_ms, active.then_some(until));
+        assert_eq!(group.capacity.total_slots, Some(if active { 0 } else { 4 }));
+        assert_eq!(group.capacity.used_slots, Some(if active { 0 } else { 2 }));
+    }
 }
 
 #[tokio::test]
@@ -357,6 +441,8 @@ fn group_record() -> AccountGroupRecord {
         provider_counts: BTreeMap::from([("openai".to_owned(), 2)]),
         client_key_count: 1,
         account_summary: AccountGroupAccountSummary {
+            restrictions: Default::default(),
+            next_plugin_resume_ms: None,
             available: 0,
             limited: 0,
             total: 0,

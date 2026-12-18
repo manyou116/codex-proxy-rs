@@ -81,6 +81,15 @@ impl PreparedSet {
 }
 
 impl ExtensionSetLease for PreparedSet {
+    fn scheduler_pauses(&self) -> gateway_core::routing::extensions::SchedulerPauses {
+        // 调度绑定禁止范围重叠，至多存在一个全局调度器
+        self.sessions
+            .iter()
+            .flat_map(|instance| &instance.contributions.policy_entries)
+            .find_map(crate::adapter::policy::PolicyEntry::scheduler_pauses)
+            .unwrap_or_default()
+    }
+
     fn is_ready(&self) -> bool {
         self.sessions_ready() && self.can_serve()
     }

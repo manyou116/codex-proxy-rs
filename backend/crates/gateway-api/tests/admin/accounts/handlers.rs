@@ -321,6 +321,112 @@ async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
 }
 
 #[tokio::test]
+async fn scheduler_pause_is_separate_from_native_status_and_expires() {
+    use gateway_core::{
+        account::{AccountStatusFacts, CredentialState, QuotaState},
+        routing::{
+            ConfigRevision, RuntimeSnapshot,
+            extensions::{
+                ExtensionSetId, ExtensionSetLease, ExtensionSetReference, SchedulerPause,
+                SchedulerPauses,
+            },
+        },
+    };
+    use std::sync::Arc;
+    struct Pauses(SchedulerPauses);
+    impl ExtensionSetLease for Pauses {
+        fn is_ready(&self) -> bool {
+            true
+        }
+        fn scheduler_pauses(&self) -> SchedulerPauses {
+            self.0.clone()
+        }
+    }
+    let zone = "Asia/Shanghai"
+        .parse::<gateway_core::time::DeploymentTimeZone>()
+        .unwrap();
+    let fixture = AdminTestFixture::with_timezone(zone).await;
+    fixture.auth.insert_session("valid-session");
+    let now = chrono::Utc::now();
+    let item = account_page_item(
+        AccountStatusFacts {
+            quota_paused: false,
+            enabled: true,
+            credential_state: CredentialState::Ready,
+            access_token_expires_at: None,
+            quota: QuotaState::unknown(),
+            cooldown: None,
+            last_error_reason: None,
+            last_error_message: None,
+        },
+        now,
+        "oauth",
+    );
+    let id = item.account.id.clone();
+    *fixture.account.lock().unwrap() = Some(item);
+    for seconds in [120, -1] {
+        let until = now + chrono::Duration::seconds(seconds);
+        let pause = SchedulerPause {
+            plugin_id: "test.scheduler".into(),
+            reason: "rest".into(),
+            started_at_ms: now.timestamp_millis() - 2000,
+            until_ms: until.timestamp_millis(),
+        };
+        let pauses = SchedulerPauses(Arc::new(std::collections::HashMap::from([(
+            id.clone(),
+            pause,
+        )])));
+        fixture.published_snapshot.publish(
+            RuntimeSnapshot::new(
+                ConfigRevision::new(if seconds > 0 { 1 } else { 2 }).unwrap(),
+                gateway_core::settings::SettingsValues::new(
+                    1,
+                    "smart",
+                    Default::default(),
+                    None,
+                    None,
+                ),
+                vec![],
+                vec![],
+                vec![],
+            )
+            .unwrap()
+            .with_extensions(Some(ExtensionSetReference::new(
+                ExtensionSetId::new("test".into()).unwrap(),
+                Arc::new(Pauses(pauses)),
+            ))),
+        );
+        let response = admin::accounts::router::<AdminTestState>()
+            .with_state(fixture.state())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/accounts")
+                    .header("x-request-id", "req_scheduler_pause")
+                    .header(header::COOKIE, "cpr_session=valid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let value: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap();
+        let row = &value["data"]["items"][0];
+        assert_eq!(row["status"], "normal");
+        if seconds > 0 {
+            assert_eq!(row["schedulerPause"]["reason"], "rest");
+            assert_eq!(row["schedulerPause"]["pluginId"], "test.scheduler");
+            assert_eq!(
+                row["schedulerPause"]["untilDisplay"],
+                zone.local(until).format("%Y-%m-%d %H:%M:%S").to_string()
+            );
+        } else {
+            assert!(row.get("schedulerPause").is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
     use chrono::{DateTime, Duration, Utc};
     use gateway_core::account::{

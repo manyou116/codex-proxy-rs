@@ -13,6 +13,7 @@ import {
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useIdSet } from '@/composables/useIdSet'
 import { usePagedQuery } from '@/composables/usePagedQuery'
+import { useSchedulerPauseRefresh } from '@/composables/useSchedulerPauseRefresh'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
@@ -57,6 +58,10 @@ export function useAccountGroups() {
   })
 
   const groups = query.items
+  useSchedulerPauseRefresh(
+    () => Math.min(...groups.value.map(group => group.accountSummary.nextPluginResumeMs ?? Infinity)),
+    query,
+  )
   const pagination = computed(() => ({
     currentPage: query.page.value,
     pageSize: query.pageSize.value,
