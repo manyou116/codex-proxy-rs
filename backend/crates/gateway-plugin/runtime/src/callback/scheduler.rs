@@ -1,4 +1,4 @@
-//! 仅允许全局调度器为当前实例发布整号暂停快照
+//! 实例级整号暂停展示扩展，使用官方 SDK 的通用回调，不改变调度决定
 
 use super::{PluginCallbacks, denied, invalid};
 use crate::RpcReply;
@@ -7,27 +7,41 @@ use gateway_core::{
     account::ProviderAccountId,
     routing::extensions::{SchedulerPause, SchedulerPauses},
 };
-use gateway_plugin_sdk::{Manifest, PluginFault, Stage, call::policy};
+use gateway_plugin_sdk::{Manifest, PluginFault, Stage};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
+pub(super) const PUBLISH_PAUSES: &str = "host.scheduler.publish_pauses";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseEntry {
+    account_id: String,
+    reason: String,
+    started_at_ms: i64,
+    until_ms: i64,
+}
+
 pub(super) struct PausePublisher {
     plugin_id: String,
-    snapshot: Mutex<SchedulerPauses>,
+    providers: Vec<String>,
+    snapshot: Mutex<Arc<HashMap<String, SchedulerPause>>>,
 }
 
 impl PluginCallbacks {
-    pub(crate) fn scheduler_pauses(&self) -> Option<SchedulerPauses> {
-        let publisher = self.scheduler.as_ref()?;
-        Some(
-            publisher
+    pub(crate) fn collect_scheduler_pauses(&self, output: &mut SchedulerPauses) {
+        if let Some(publisher) = &self.scheduler {
+            let snapshot = publisher
                 .snapshot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        )
+                .clone();
+            if !snapshot.is_empty() {
+                output.add_scope(&publisher.providers, snapshot);
+            }
+        }
     }
 }
 
@@ -36,20 +50,19 @@ impl PausePublisher {
         instance: &PluginInstance,
         manifest: &Manifest,
     ) -> Result<Option<Arc<Self>>, AdminError> {
-        let global = instance.bindings.iter().any(|binding| {
+        let Some(binding) = instance.bindings.iter().find(|binding| {
             binding.stage == "scheduling"
                 && binding.client_key_ids.is_empty()
                 && binding.account_group_ids.is_empty()
                 && binding.models.is_empty()
-                && binding.provider_ids.is_empty()
-        });
-        if !global {
+        }) else {
             return Ok(None);
-        }
+        };
         Ok(Some(Arc::new(Self {
             plugin_id: manifest
                 .plugin_id()
                 .map_err(|_| AdminError::invalid("插件身份无效"))?,
+            providers: binding.provider_ids.clone(),
             snapshot: Mutex::default(),
         })))
     }
@@ -69,8 +82,7 @@ impl PausePublisher {
         if params != serde_json::json!({}) {
             return Err(invalid());
         }
-        let entries: Vec<policy::SchedulerPause> =
-            serde_json::from_slice(payload).map_err(|_| invalid())?;
+        let entries: Vec<PauseEntry> = serde_json::from_slice(payload).map_err(|_| invalid())?;
         let mut next = HashMap::with_capacity(entries.len());
         let now = chrono::Utc::now().timestamp_millis();
         for entry in entries {
@@ -102,7 +114,7 @@ impl PausePublisher {
         *self
             .snapshot
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = SchedulerPauses(Arc::new(next));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(next);
         Ok(RpcReply {
             result: serde_json::json!({}),
             payload: b"null".to_vec(),

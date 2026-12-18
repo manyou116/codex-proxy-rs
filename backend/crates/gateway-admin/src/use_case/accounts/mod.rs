@@ -542,7 +542,11 @@ impl DefaultAccountsService {
             .and_then(|s| s.extensions())
             .and_then(|e| {
                 e.scheduler_pauses()
-                    .active(account_id.as_str(), Utc::now().timestamp_millis())
+                    .active(
+                        stored.account.provider_kind.as_str(),
+                        account_id.as_str(),
+                        Utc::now().timestamp_millis(),
+                    )
                     .cloned()
             });
         let schedule_duty = published.as_ref().and_then(|snapshot| {
@@ -736,16 +740,20 @@ impl AccountsService for DefaultAccountsService {
             item.capacity.used_slots = in_flight
                 .as_ref()
                 .map(|counts| counts.get(&item.account.id).copied().unwrap_or(0));
+            let pause = pauses
+                .active(
+                    item.account.provider_kind.as_str(),
+                    id.as_str(),
+                    now.timestamp_millis(),
+                )
+                .cloned();
             items.push(self.directory_item(
                 &id,
                 item,
                 provider.as_deref(),
                 quota,
                 usage,
-                (
-                    schedule_duty,
-                    pauses.active(id.as_str(), now.timestamp_millis()).cloned(),
-                ),
+                (schedule_duty, pause),
             ));
         }
         Ok(AccountDirectoryPage {

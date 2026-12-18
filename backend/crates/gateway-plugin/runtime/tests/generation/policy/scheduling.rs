@@ -102,7 +102,16 @@ async fn scheduler_filter_contract_covers_busy_candidates_and_rejects_out_of_sco
                 },
             )
             .await;
-        assert!(generation.scheduler_pauses().0.is_empty());
+        assert!(
+            generation
+                .scheduler_pauses()
+                .active(
+                    "example",
+                    "acct_high",
+                    chrono::Utc::now().timestamp_millis()
+                )
+                .is_none()
+        );
         match expected {
             "filtered" => assert!(matches!(result, Err(AccountPolicyError::Filtered))),
             "fault" => assert!(matches!(result, Err(AccountPolicyError::Fault))),
@@ -132,16 +141,34 @@ async fn scheduler_filter_contract_covers_busy_candidates_and_rejects_out_of_sco
 
 #[tokio::test]
 async fn scheduler_pause_snapshot_is_explicit_scoped_atomic_and_expires() {
-    for scoped in [true, false] {
+    for mode in ["global", "provider", "key", "group", "model"] {
         let mut scope = binding(
             SCHEDULER_CONTRIBUTION,
             "scheduling",
             0,
             PluginFailurePolicy::Reject,
         );
-        if scoped {
-            scope.provider_ids.push("example".into());
-        }
+        let restricted = match mode {
+            "provider" => {
+                scope.provider_ids.push("example".into());
+                false
+            }
+            "key" => {
+                scope.client_key_ids.push("key-policy".into());
+                true
+            }
+            "group" => {
+                scope
+                    .account_group_ids
+                    .push("grp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+                true
+            }
+            "model" => {
+                scope.models.push("test".into());
+                true
+            }
+            _ => false,
+        };
         let now = chrono::Utc::now().timestamp_millis();
         let pause = serde_json::json!({"account_id":"acct_high", "reason":"rest", "started_at_ms":now, "until_ms":now+60000});
         let (cache, runtime) = setup(vec![InstanceFixture {
@@ -154,25 +181,43 @@ async fn scheduler_pause_snapshot_is_explicit_scoped_atomic_and_expires() {
         let generation = prepare(&runtime).await;
         let candidates = [candidate("acct_high", 100), candidate("acct_low", 10)];
         for request in ["req_set", "req_invalid", "req_clear"] {
-            let result = policy_context(&runtime, generation.clone(), request)
-                .select_account(
-                    NonZeroU32::MIN,
-                    &ProviderKind::new("example").unwrap(),
-                    None,
-                    &candidates,
-                    &mut selection_context(),
-                    Default::default(),
-                )
-                .await;
+            let result = RequestPolicyContext::new(
+                runtime.policy_registry().resolve(&generation).unwrap(),
+                generation.clone(),
+                ModelRequestId::new(request).unwrap(),
+                ClientApiKeyId::new("key-policy").unwrap(),
+                vec![AccountGroupId::new("grp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap()],
+            )
+            .select_account(
+                NonZeroU32::MIN,
+                &ProviderKind::new("example").unwrap(),
+                Some("test"),
+                &candidates,
+                &mut selection_context(),
+                Default::default(),
+            )
+            .await;
             let snapshot = generation.scheduler_pauses();
-            assert_eq!(result.is_err(), scoped || request == "req_invalid");
-            if scoped || request == "req_clear" {
-                assert!(snapshot.0.is_empty());
+            assert_eq!(
+                result.is_err(),
+                restricted || request == "req_invalid",
+                "{mode}: {request}"
+            );
+            if restricted || request == "req_clear" {
+                assert!(snapshot.active("example", "acct_high", now).is_none());
             } else {
-                let entry = snapshot.active("acct_high", now).unwrap();
+                let entry = snapshot.active("example", "acct_high", now).unwrap();
+                assert_eq!(
+                    snapshot.active("other", "acct_high", now).is_some(),
+                    mode == "global"
+                );
                 assert_eq!(entry.reason, "rest");
                 assert_eq!(entry.plugin_id, "test.example");
-                assert!(snapshot.active("acct_high", now + 60000).is_none());
+                assert!(
+                    snapshot
+                        .active("example", "acct_high", now + 60000)
+                        .is_none()
+                );
             }
         }
         drop(generation);

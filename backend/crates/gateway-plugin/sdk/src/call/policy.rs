@@ -118,18 +118,6 @@ pub struct AccountScheduleRequest {
     pub candidates: Vec<AccountScheduleCandidate>,
 }
 
-pub const PUBLISH_PAUSES: &str = "host.scheduler.publish_pauses";
-
-/// 全局调度器主动上报的持续暂停；时间为 Unix 毫秒，原因仅含可公开的管理文案
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SchedulerPause {
-    pub account_id: String,
-    pub reason: String,
-    pub started_at_ms: i64,
-    pub until_ms: i64,
-}
-
 /// 账号调度结果；账号租约始终由宿主在决定返回后取得
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]

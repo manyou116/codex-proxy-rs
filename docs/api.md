@@ -1576,7 +1576,7 @@ API Key 账号按 `API` 归组
 
 并发明细返回 `accountId`、`entries`、`total`、`page`、`pageSize` 和 `observedAt`，只统计普通并发池。每条包含 `leaseId`、`requestId`、`clientKeyId`、`clientKeyName`、`model`（入口请求模型）、`clientIp`、`startedAt`、`startedAtDisplay` 和 `occupiedMs`。占用时长从取得账号租约开始，不包含排队；缺少入口事实时相应字段为 `null`，租约仍计入总数
 
-账号列表和详情可选返回 `schedulerPause: { pluginId, reason, startedAtDisplay, until, untilDisplay }`，仅表示[全局调度插件主动上报的持续暂停](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#路由调度与观察)。`until` 为 RFC 3339 时间，展示时间按部署时区生成。该标识独立于原生 `status`、启用开关、筛选和状态汇总，不根据单次过滤推断；未上报或到期时省略
+账号列表和详情可选返回 `schedulerPause: { pluginId, reason, startedAtDisplay, until, untilDisplay }`，仅表示[调度插件主动上报的整号暂停](plugins.md#调度暂停展示)。`until` 为 RFC 3339 时间，展示时间按部署时区生成。该标识独立于原生 `status`、启用开关、筛选和状态汇总，不根据单次过滤推断；未上报或到期时省略
 
 账号并发明细接受[管理鉴权](#管理接口)，账号不存在返回 404；`page` 从 1 开始，`pageSize` 为 1–100，偏移不能超过 `u32` 范围。结果是查询时的实时快照，按租约有效期排列，续期和请求完成可能改变跨页位置；接口禁止缓存，不提供历史记录
 
@@ -2463,7 +2463,7 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`weeklyTriggerRemainingPercen
 `providerCounts` 和 `clientKeyCount`。查询分组成员使用账号列表的 `groupId` 筛选，
 不提供独立的分组成员路由；账号的 Provider 不代表整个分组的 Provider。
 `capacity.totalSlots` 为 `number | null`：`null` 表示可用成员中存在继承无限并发的账号，`0` 表示没有可用槽位。
-分组容量只统计普通池，`capacity.usedSlots` 返回其实际在途数；Redis 不可用时为 `null`。全局调度插件声明暂停的成员不计入可用数和容量，不中断已取得的租约
+分组容量只统计普通池，`capacity.usedSlots` 返回其实际在途数；Redis 不可用时为 `null`。在调度器平台范围内声明暂停的成员不计入可用数和容量，不中断已取得的租约
 
 `accountSummary.restrictions` 将 `limited` 拆分为 `disabled`、`error`、`quotaPaused`、`quotaExhausted`、`rateLimited`、`errorProtection` 和 `pluginPaused`。每个成员只计一次，原生整号限制优先。`nextPluginResumeMs` 为影响本组容量的最早插件暂停到期时间（Unix 毫秒），没有时为 `null`
 

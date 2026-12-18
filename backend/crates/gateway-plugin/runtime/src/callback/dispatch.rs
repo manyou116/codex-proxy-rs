@@ -94,7 +94,7 @@ impl CallbackHandler for PluginCallbacks {
                 if state.closed || call.deadline.is_elapsed() {
                     return Err(denied());
                 }
-                if method == gateway_plugin_sdk::call::policy::PUBLISH_PAUSES {
+                if method == super::scheduler::PUBLISH_PAUSES {
                     return scheduler.as_ref().ok_or_else(denied)?.publish(
                         context.stage,
                         params,

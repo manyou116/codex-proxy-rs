@@ -280,6 +280,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                 let version = super::provider_accounts::quota_version_from_row(&row)?;
                 let account = account_summary_from_row(row)?;
                 Ok(AccountGroupMemberFact {
+                    provider_kind: account.provider_kind,
                     inherited_version: version.filter(|_| account.concurrency_limit.is_none()),
                     group_id,
                     account_id: account.id,

@@ -97,7 +97,7 @@ async fn group_query_service_enriches_only_current_page_members_with_runtime_fac
 }
 
 #[tokio::test]
-async fn global_pauses_remove_only_available_capacity_and_never_double_count() {
+async fn provider_pauses_remove_only_available_capacity_and_never_double_count() {
     use gateway_core::routing::extensions::{
         ExtensionSetId, ExtensionSetLease, ExtensionSetReference, SchedulerPause, SchedulerPauses,
     };
@@ -113,22 +113,26 @@ async fn global_pauses_remove_only_available_capacity_and_never_double_count() {
     let now = Utc::now().timestamp_millis();
     for active in [false, true] {
         let until = if active { now + 60000 } else { now - 1 };
-        let pauses = SchedulerPauses(Arc::new(
-            ["acct_available", "acct_limited"]
-                .into_iter()
-                .map(|id| {
-                    (
-                        id.to_owned(),
-                        SchedulerPause {
-                            plugin_id: "test.example".into(),
-                            reason: "pause".into(),
-                            started_at_ms: now - 1000,
-                            until_ms: until,
-                        },
-                    )
-                })
-                .collect(),
-        ));
+        let mut pauses = SchedulerPauses::default();
+        pauses.add_scope(
+            &["openai".into()],
+            Arc::new(
+                ["acct_available", "acct_limited"]
+                    .into_iter()
+                    .map(|id| {
+                        (
+                            id.to_owned(),
+                            SchedulerPause {
+                                plugin_id: "test.example".into(),
+                                reason: "pause".into(),
+                                started_at_ms: now - 1000,
+                                until_ms: until,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+        );
         let snapshot = gateway_core::routing::RuntimeSnapshot::new(
             gateway_core::routing::ConfigRevision::new(1).unwrap(),
             gateway_core::settings::SettingsValues::new(
@@ -462,6 +466,7 @@ fn group_record() -> AccountGroupRecord {
 
 fn member(account_id: &str, total_slots: u64) -> AccountGroupMemberFact {
     AccountGroupMemberFact {
+        provider_kind: "openai".into(),
         inherited_version: None,
         group_id: group_id(),
         account_id: account_id.to_owned(),

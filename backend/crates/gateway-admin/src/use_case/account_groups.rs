@@ -258,7 +258,12 @@ fn project_group_runtime(
         status.cooldown = runtime.cooldown.get(&member.account_id).copied();
         status_by_account
             .entry(member.account_id.as_str())
-            .or_insert_with(|| resolve_account_status(&status, now));
+            .or_insert_with(|| {
+                (
+                    resolve_account_status(&status, now),
+                    member.provider_kind.as_str(),
+                )
+            });
         slots_by_account
             .entry(member.account_id.as_str())
             .or_insert_with(|| {
@@ -282,10 +287,10 @@ fn project_group_runtime(
         let mut next_plugin_resume_ms: Option<i64> = None;
         let mut available_ids = Vec::new();
         for &id in account_ids {
-            let projection = &status_by_account[id];
+            let (projection, provider) = &status_by_account[id];
             match projection.status {
                 AccountStatus::Normal => {
-                    if let Some(pause) = pauses.active(id, now_ms) {
+                    if let Some(pause) = pauses.active(provider, id, now_ms) {
                         restrictions.plugin_paused += 1;
                         next_plugin_resume_ms = Some(
                             next_plugin_resume_ms.map_or(pause.until_ms, |t| t.min(pause.until_ms)),

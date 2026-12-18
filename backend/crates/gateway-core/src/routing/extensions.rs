@@ -32,7 +32,7 @@ impl ExtensionSetId {
     }
 }
 
-/// 全局调度插件声明的整号暂停，仅供管理面展示，不修改原生资格或已有租约
+/// 调度插件声明的整号暂停，仅供管理面展示，不修改原生资格或已有租约
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulerPause {
     pub plugin_id: String,
@@ -43,12 +43,32 @@ pub struct SchedulerPause {
 
 /// 一次目录查询持有同一份只读快照，按查询时刻判定到期
 #[derive(Clone, Default)]
-pub struct SchedulerPauses(pub Arc<HashMap<String, SchedulerPause>>);
+pub struct SchedulerPauses {
+    global: Option<Arc<HashMap<String, SchedulerPause>>>,
+    providers: HashMap<String, Arc<HashMap<String, SchedulerPause>>>,
+}
 
 impl SchedulerPauses {
+    /// 调度绑定在发布时已保证互斥，平台范围来自宿主而非插件上报的内容
+    pub fn add_scope(
+        &mut self,
+        providers: &[String],
+        pauses: Arc<HashMap<String, SchedulerPause>>,
+    ) {
+        if providers.is_empty() {
+            self.global = Some(pauses);
+        } else {
+            for provider in providers {
+                self.providers.insert(provider.clone(), pauses.clone());
+            }
+        }
+    }
+
     #[must_use]
-    pub fn active(&self, account_id: &str, now_ms: i64) -> Option<&SchedulerPause> {
-        self.0
+    pub fn active(&self, provider: &str, account_id: &str, now_ms: i64) -> Option<&SchedulerPause> {
+        self.providers
+            .get(provider)
+            .or(self.global.as_ref())?
             .get(account_id)
             .filter(|pause| (pause.started_at_ms..pause.until_ms).contains(&now_ms))
     }

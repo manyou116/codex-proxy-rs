@@ -372,10 +372,11 @@ async fn scheduler_pause_is_separate_from_native_status_and_expires() {
             started_at_ms: now.timestamp_millis() - 2000,
             until_ms: until.timestamp_millis(),
         };
-        let pauses = SchedulerPauses(Arc::new(std::collections::HashMap::from([(
-            id.clone(),
-            pause,
-        )])));
+        let mut pauses = SchedulerPauses::default();
+        pauses.add_scope(
+            &[],
+            Arc::new(std::collections::HashMap::from([(id.clone(), pause)])),
+        );
         fixture.published_snapshot.publish(
             RuntimeSnapshot::new(
                 ConfigRevision::new(if seconds > 0 { 1 } else { 2 }).unwrap(),

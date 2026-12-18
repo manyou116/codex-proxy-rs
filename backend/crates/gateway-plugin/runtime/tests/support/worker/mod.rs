@@ -990,7 +990,7 @@ impl Peer {
                     let result = self
                         .callback_payload(
                             id,
-                            gateway_plugin_sdk::call::policy::PUBLISH_PAUSES,
+                            "host.scheduler.publish_pauses",
                             json!({}),
                             serde_json::to_vec(pauses).unwrap(),
                         )

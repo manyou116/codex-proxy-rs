@@ -55,17 +55,16 @@ pub(crate) struct AccountSchedulerEntry {
 }
 
 impl PolicyEntry {
-    pub(crate) fn scheduler_pauses(
+    pub(crate) fn collect_scheduler_pauses(
         &self,
-    ) -> Option<gateway_core::routing::extensions::SchedulerPauses> {
-        let Self::Scheduler(entry) = self else {
-            return None;
-        };
-        let invocation = entry.invocation.as_ref()?;
-        if !invocation.session.is_ready() {
-            return None;
+        output: &mut gateway_core::routing::extensions::SchedulerPauses,
+    ) {
+        if let Self::Scheduler(entry) = self
+            && let Some(invocation) = &entry.invocation
+            && invocation.session.is_ready()
+        {
+            invocation.callbacks.collect_scheduler_pauses(output);
         }
-        invocation.callbacks.scheduler_pauses()
     }
 }
 
