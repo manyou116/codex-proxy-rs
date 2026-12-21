@@ -633,6 +633,54 @@ async fn fresh_requests_and_retention_deletions_both_advance_within_each_batch()
 }
 
 #[tokio::test]
+async fn bounded_queue_windows_preserve_versions_and_fifo_with_tied_timestamps() {
+    let Some(database) = TestDatabase::create("bounded_queue_windows").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let now = Utc::now();
+    for id in ["q02", "q06", "q10"] {
+        seed(pool, id, now, &[]).await;
+    }
+    // 同时入队的删除和实时请求。q06 在两端窗口以外，q10 的版本已更新。
+    sqlx::query("insert into request_analytics_pending_requests(request_id) select 'q' || lpad(i::text,2,'0') from generate_series(1,10) i on conflict do nothing")
+        .execute(pool).await.unwrap();
+    sqlx::query("update request_analytics_pending_requests set oldest_pending_at = now()")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("select enqueue_request_analytics('q10')")
+        .execute(pool)
+        .await
+        .unwrap();
+    let all: Vec<(String, i64)> = sqlx::query_as(
+        "select request_id,change_version from request_analytics_pending_requests order by request_id",
+    ).fetch_all(pool).await.unwrap();
+    assert_eq!(all.len(), 10);
+    for (size, expected) in [
+        (1_i64, vec![1]),
+        (4, vec![1, 2, 3, 10]),
+        (7, vec![1, 2, 3, 4, 5, 6, 10]),
+        (20, (1..=10).collect()),
+    ] {
+        let mut rows: Vec<(String, i64)> = sqlx::query_as(include_str!(
+            "../../src/postgres/observability/analytics/pending_requests.sql"
+        ))
+        .bind(size)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        rows.sort();
+        let want: Vec<_> = expected
+            .into_iter()
+            .map(|i: usize| all[i - 1].clone())
+            .collect();
+        assert_eq!(rows, want);
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn timed_out_retention_batches_shrink_across_cycles_and_lock_contention() {
     let Some(database) = TestDatabase::create("retention_batch_timeout").await else {
         return;
