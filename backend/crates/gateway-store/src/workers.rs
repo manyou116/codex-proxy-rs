@@ -434,34 +434,42 @@ impl RequestAnalyticsCycle {
         loop {
             let batch_size = self.batch_size.load(Ordering::Relaxed);
             let started = tokio::time::Instant::now();
-            let result =
-                match tokio::time::timeout_at(deadline, repository.maintain(batch_size)).await {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(error)) => {
-                        if analytics_maintenance_timed_out(&error) {
-                            self.reduce_batch_size(batch_size);
-                        }
-                        return Err(error);
+            let result = match tokio::time::timeout_at(
+                deadline,
+                repository.maintain_cycle_batch(
+                    batch_size,
+                    // 只在周期前段合并历史删除，后段留给普通队列和实时请求。
+                    deadline.saturating_duration_since(started) > Duration::from_secs(6),
+                ),
+            )
+            .await
+            {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => {
+                    if analytics_maintenance_timed_out(&error) {
+                        self.reduce_batch_size(batch_size);
                     }
-                    Err(source) => {
-                        if total.projected_requests == 0
-                            && total.backfilled_requests == 0
-                            && total.rebuilt_buckets == 0
-                            && total.advanced_buckets == 0
-                            && !total.reset_progress
-                        {
-                            // 只在整轮没有返回进展时退让，避免尾批剩余时间短导致持续缩批
-                            self.reduce_batch_size(batch_size);
-                            return Err(StoreError::Unavailable {
-                                backend: StoreBackend::PostgreSql,
-                                message: "request analytics cycle timed out without progress"
-                                    .to_owned(),
-                                source: Some(gateway_core::error::ErrorSource::new(source)),
-                            });
-                        }
-                        return Ok(total);
+                    return Err(error);
+                }
+                Err(source) => {
+                    if total.projected_requests == 0
+                        && total.backfilled_requests == 0
+                        && total.rebuilt_buckets == 0
+                        && total.advanced_buckets == 0
+                        && !total.reset_progress
+                    {
+                        // 只在整轮没有返回进展时退让，避免尾批剩余时间短导致持续缩批
+                        self.reduce_batch_size(batch_size);
+                        return Err(StoreError::Unavailable {
+                            backend: StoreBackend::PostgreSql,
+                            message: "request analytics cycle timed out without progress"
+                                .to_owned(),
+                            source: Some(gateway_core::error::ErrorSource::new(source)),
+                        });
                     }
-                };
+                    return Ok(total);
+                }
+            };
             let idle = result.projected_requests == 0
                 && result.backfilled_requests == 0
                 && result.rebuilt_buckets == 0

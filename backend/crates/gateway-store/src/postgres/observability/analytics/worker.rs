@@ -77,6 +77,14 @@ impl PgRequestAnalyticsRepository {
     }
 
     pub async fn maintain(&self, batch_size: u32) -> StoreResult<AnalyticsMaintenance> {
+        self.maintain_cycle_batch(batch_size, false).await
+    }
+
+    pub(crate) async fn maintain_cycle_batch(
+        &self,
+        batch_size: u32,
+        allow_expired_hour: bool,
+    ) -> StoreResult<AnalyticsMaintenance> {
         if batch_size == 0 || batch_size > 10_000 {
             return Err(invalid("analytics batch size must be between 1 and 10000"));
         }
@@ -95,17 +103,24 @@ impl PgRequestAnalyticsRepository {
                     .execute(&mut *transaction).await.map_err(|error| postgres_unavailable("set analytics projection work_mem", error))?;
             }
             let mut result = AnalyticsMaintenance::default();
-            // 删除积压时先按年龄索引截取两端，再检查源记录，避免每批探测整条队列。
-            // 首批保证 FIFO 进度，尾批兼顾新请求；同一快照内选版本，沿用精确版本 ACK。
-            let rows = sqlx::query(include_str!("pending_requests.sql"))
-                .bind(i64::from(batch_size)).fetch_all(&mut *transaction).await.map_err(|error| postgres_unavailable("load analytics request queue", error))?;
+            // 只在正常批量下尝试整小时路径。超时缩批后走原有增量逻辑。
+            let expired = if allow_expired_hour && batch_size == 1_000 {
+                retire_expired_hour(&mut transaction).await?
+            } else { None };
+            let whole_hour = expired.is_some();
+            let rows = if let Some(rows) = expired {
+                rows
+            } else {
+                sqlx::query(include_str!("pending_requests.sql"))
+                    .bind(i64::from(batch_size)).fetch_all(&mut *transaction).await.map_err(|error| postgres_unavailable("load analytics request queue", error))?
+            };
             let mut ids = Vec::<String>::with_capacity(rows.len());
             let mut versions = Vec::<i64>::with_capacity(rows.len());
             for row in rows {
                 ids.push(get(&row,"request_id")?);
                 versions.push(get(&row,"change_version")?);
             }
-            self.project_batch(&mut transaction, &ids).await?;
+            if !whole_hour { self.project_batch(&mut transaction, &ids).await?; }
             result.projected_requests = ids.len() as u64;
             result.backfilled_requests = self.backfill(&mut transaction, batch_size).await?;
             if result.projected_requests + result.backfilled_requests > 0 {
@@ -261,6 +276,64 @@ impl PgRequestAnalyticsRepository {
             .bind(request_ids).bind(standard).bind(no_cache).execute(&mut **tx).await.map_err(|error| postgres_unavailable("persist analytics billing projections",error))?;
         Ok(())
     }
+}
+
+/// 仅处理最早的完整过期小时。与投影共用 RR 快照和维护锁；不修改源请求。
+/// 每条事实都必须有精确的待处理版本，移动到其他小时的请求也不能误删。
+async fn retire_expired_hour(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+) -> StoreResult<Option<Vec<sqlx::postgres::PgRow>>> {
+    let start: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "select h.start_at from (
+            select date_trunc('hour',started_at,'UTC') start_at
+            from request_analytics_facts order by started_at limit 1
+         ) h where exists (select 1 from request_analytics_build_state where singleton and backfill_complete)
+           and not exists (select 1 from model_requests where started_at < h.start_at + interval '1 hour')
+           and not exists (select 1 from request_analytics_pending_buckets
+                           where bucket_start >= h.start_at and bucket_start < h.start_at + interval '1 hour')
+           and exists (select 1 from request_analytics_pending_requests limit 1 offset 999)",
+    ).fetch_optional(&mut **tx).await.map_err(|e| postgres_unavailable("find expired analytics hour",e))?;
+    let Some(start) = start else { return Ok(None) };
+    let rows = sqlx::query(
+        "with candidates as materialized (
+           select id from request_analytics_facts where started_at >= $1
+             and started_at < $1::timestamptz + interval '1 hour' limit 10001
+         ) select c.id request_id, p.change_version, m.id is not null as live
+           from candidates c left join request_analytics_pending_requests p on p.request_id=c.id
+           left join model_requests m on m.id=c.id",
+    )
+    .bind(start)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| postgres_unavailable("validate expired analytics hour", e))?;
+    if rows.is_empty() || rows.len() > 10_000 {
+        return Ok(None);
+    }
+    for row in &rows {
+        if get::<bool>(row, "live")? || get::<Option<i64>>(row, "change_version")?.is_none() {
+            return Ok(None);
+        }
+    }
+    // 小时表的原有 DELETE 触发器同步撤销日计数。任一阶段失败则事务整体回滚。
+    for (table, column) in [
+        ("request_analytics_facts", "started_at"),
+        ("request_analytics_15m", "bucket_start"),
+        ("request_analytics_1h", "bucket_start"),
+    ] {
+        let sql = format!(
+            "delete from {table} where {column} >= $1 and {column} < $1::timestamptz + interval '1 hour'"
+        );
+        let count = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(start)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| postgres_unavailable("retire expired analytics hour", e))?
+            .rows_affected();
+        if table == "request_analytics_facts" && count != rows.len() as u64 {
+            return Err(invalid("expired analytics hour changed"));
+        }
+    }
+    Ok(Some(rows))
 }
 
 pub(super) async fn status(

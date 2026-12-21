@@ -680,6 +680,120 @@ async fn bounded_queue_windows_preserve_versions_and_fifo_with_tied_timestamps()
     database.close().await;
 }
 
+async fn prepare_expired_hour(
+    pool: &sqlx::PgPool,
+    size: i32,
+    accounts: i32,
+) -> (chrono::DateTime<Utc>, PgRequestAnalyticsRepository) {
+    let now = Utc::now();
+    let hour = chrono::DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0)
+        .unwrap()
+        - ChronoDuration::days(10);
+    seed(pool, "first", hour, &[]).await;
+    sqlx::query("insert into model_requests select clone.* from model_requests t cross join generate_series(1,$1::integer - 1) i cross join lateral jsonb_populate_record(null::model_requests,to_jsonb(t)||jsonb_build_object('id','old_'||i,'started_at',t.started_at+i*(interval '1 hour' / $1::integer),'completed_at',t.completed_at+i*(interval '1 hour' / $1::integer),'downstream_committed_at',t.downstream_committed_at+i*(interval '1 hour' / $1::integer),'recovery_lease_expires_at',t.recovery_lease_expires_at+i*(interval '1 hour' / $1::integer),'provider_account_ref','acct_'||(i%$2::integer))) clone where t.id='first'").bind(size).bind(accounts)
+        .execute(pool).await.unwrap();
+    seed(pool, "survivor", hour + ChronoDuration::hours(1), &[]).await;
+    let worker = PgRequestAnalyticsRepository::new(
+        pool.clone(),
+        ObservabilityQueryBudget::try_new(2, Duration::from_secs(5), Duration::from_secs(120))
+            .unwrap(),
+    );
+    while worker.maintain(1000).await.unwrap().projected_requests > 0 {}
+    sqlx::query("delete from model_requests where id <> 'survivor'")
+        .execute(pool)
+        .await
+        .unwrap();
+    (hour, worker)
+}
+
+#[tokio::test]
+#[ignore = "manual retention throughput comparison"]
+async fn expired_hour_benchmark() {
+    for (size, accounts) in [(1200, 50), (6000, 500)] {
+        for batch in [1000, 125, 0] {
+            let Some(database) = TestDatabase::create("hour_benchmark").await else {
+                return;
+            };
+            let (_, worker) = prepare_expired_hour(&database.pool, size, accounts).await;
+            let started = std::time::Instant::now();
+            let mut done = 0;
+            if batch == 0 {
+                done = RequestAnalyticsCycle::default()
+                    .run(&worker)
+                    .await
+                    .unwrap()
+                    .projected_requests;
+            } else {
+                while done < size as u64 {
+                    let n = worker.maintain(batch).await.unwrap().projected_requests;
+                    assert!(n > 0);
+                    done += n;
+                }
+            }
+            eprintln!(
+                "batch={batch} (0=whole hour) requests={done} elapsed={:?}",
+                started.elapsed()
+            );
+            assert_eq!(done, size as u64);
+            assert_eq!(worker.status().await.unwrap().pending_requests, 0);
+            database.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn moved_request_prevents_whole_hour_retirement() {
+    let Some(database) = TestDatabase::create("hour_move").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let (hour, worker) = prepare_expired_hour(pool, 1200, 50).await;
+    seed(pool, "first", hour + ChronoDuration::hours(2), &[]).await;
+    RequestAnalyticsCycle::default().run(&worker).await.unwrap();
+    let moved: chrono::DateTime<Utc> =
+        sqlx::query_scalar("select started_at from request_analytics_facts where id='first'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(moved, hour + ChronoDuration::hours(2));
+    assert_eq!(worker.status().await.unwrap().pending_requests, 0);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn expired_hour_is_atomic_and_preserves_live_usage() {
+    let Some(database) = TestDatabase::create("retention_hour").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let (hour, worker) = prepare_expired_hour(pool, 1200, 50).await;
+    let cycle = RequestAnalyticsCycle::default();
+    sqlx::raw_sql("create function reject_whole_hour() returns trigger language plpgsql as $$begin raise exception 'injected'; end$$; create trigger reject_whole_hour before delete on request_analytics_1h for each statement execute function reject_whole_hour()")
+        .execute(pool).await.unwrap();
+    assert!(cycle.run(&worker).await.is_err());
+    assert_eq!(worker.status().await.unwrap().pending_requests, 1200);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("select count(*) from request_analytics_facts")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        1201
+    );
+    sqlx::query("drop trigger reject_whole_hour on request_analytics_1h")
+        .execute(pool)
+        .await
+        .unwrap();
+    // 只有走整小时路径才会在一次语句中撤销全部 1200 条。
+    sqlx::raw_sql("create function check_hour_size() returns trigger language plpgsql as $$begin if (select count(*) from removed) between 1 and 1199 then raise exception 'partial'; end if; return null; end$$; create trigger check_hour_size after delete on request_analytics_facts referencing old table as removed for each statement execute function check_hour_size()")
+        .execute(pool).await.unwrap();
+    let result = cycle.run(&worker).await.unwrap();
+    assert_eq!(result.projected_requests, 1200);
+    assert_eq!(worker.status().await.unwrap().pending_requests, 0);
+    let remaining:(i64,i64,i64,i64)=sqlx::query_as("select (select count(*) from request_analytics_facts),(select count(*) from request_analytics_15m where bucket_start < $1),(select count(*) from request_analytics_1h where bucket_start < $1),(select sum(request_count)::bigint from request_analytics_1d_counts where collection='key')").bind(hour+ChronoDuration::hours(1)).fetch_one(pool).await.unwrap();
+    assert_eq!(remaining, (1, 0, 0, 1));
+    database.close().await;
+}
+
 #[tokio::test]
 async fn timed_out_retention_batches_shrink_across_cycles_and_lock_contention() {
     let Some(database) = TestDatabase::create("retention_batch_timeout").await else {
