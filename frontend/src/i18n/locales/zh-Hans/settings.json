@@ -893,6 +893,9 @@
       "invalidTolerance": "请输入 0 到 1440 之间的整数"
     },
     "requestOptions": {
+      "isolation": "账号级会话隔离",
+      "isolationDescription": "为不同上游账号分开映射 Codex OAuth Responses 的会话标识和缓存键",
+      "isolationHelp": "关闭时仅按客户端密钥隔离，开启后换号可能降低缓存命中率，切换设置后可能需要重发完整历史",
       "title": "请求设置",
       "residency": "数据驻留",
       "residencyPlaceholder": "us",

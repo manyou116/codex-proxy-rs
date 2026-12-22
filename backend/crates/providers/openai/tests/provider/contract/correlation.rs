@@ -154,6 +154,15 @@ fn replay_turn_matches_across_transports_only_within_the_same_client_key() {
 
 #[tokio::test]
 async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
+    verify_correlation(false).await;
+}
+
+#[tokio::test]
+async fn account_isolation_scopes_http_ws_and_desktop_by_account_and_key() {
+    verify_correlation(true).await;
+}
+
+async fn verify_correlation(isolated: bool) {
     let stores = [
         Arc::new(MemoryAccountStore::default()),
         Arc::new(MemoryAccountStore::default()),
@@ -237,6 +246,7 @@ async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
                             ModelRequestId::new("req_correlation").unwrap(),
                             ClientApiKeyId::new(key).unwrap(),
                         )
+                        .with_provider_settings(isolation_settings(isolated))
                         .with_request_profile(profile)
                         .with_request_location(Some(global_request_location())),
                         CancellationToken::new(),
@@ -419,7 +429,17 @@ async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
             ));
         }
     }
-    for index in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19] {
+    for index in 8..12 {
+        if isolated {
+            assert_ne!(captures[0].0[0], captures[index].0[0]);
+            assert_ne!(captures[0].0[1], captures[index].0[1]);
+            assert_ne!(captures[0].1, captures[index].1);
+            assert_eq!(captures[8], captures[index]);
+        } else {
+            assert_eq!(captures[0], captures[index]);
+        }
+    }
+    for index in [1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19] {
         assert_eq!(captures[0], captures[index]);
     }
     for index in [13, 14, 15] {

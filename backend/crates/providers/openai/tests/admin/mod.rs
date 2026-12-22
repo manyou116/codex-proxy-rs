@@ -170,6 +170,25 @@ fn initialized_account_scope(account_id: &str) -> Arc<FrozenAccountScope> {
     ))
 }
 
+#[tokio::test]
+async fn account_isolation_validates_only_boolean_platform_setting() {
+    let bundle = initialized_test_bundle(Arc::default(), "http://127.0.0.1:1".into()).await;
+    for (json, valid) in [
+        (serde_json::json!({}), true),
+        (serde_json::json!({"accountSessionIsolation":true}), true),
+        (serde_json::json!({"accountSessionIsolation":false}), true),
+        (serde_json::json!({"accountSessionIsolation":"true"}), false),
+        (serde_json::json!({"accountSessionIsolation":null}), false),
+        (
+            serde_json::json!({"accountSessionIsolation":true,"unknown":true}),
+            false,
+        ),
+    ] {
+        let data = OpaqueProviderData::new(json.as_object().unwrap().clone());
+        assert_eq!(bundle.admin.validate_settings(&data).is_ok(), valid);
+    }
+}
+
 pub(crate) async fn initialized_test_provider(
     accounts: Arc<MemoryAccountStore>,
     base_url: String,

@@ -1,4 +1,4 @@
-//! 按 Client Key 稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
+//! 按 Client Key 或其 OAuth 账号域稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
 
 use bytes::Bytes;
 use gateway_core::policy::ClientApiKeyId;
@@ -14,10 +14,22 @@ use crate::automatic_context::{locate_contexts, rewrite_git_context};
 #[derive(Clone, Copy)]
 pub(super) enum CorrelationScope<'a> {
     ClientKey(&'a ClientApiKeyId),
+    KeyAccount(&'a str),
     AccountInstallation(&'a str),
 }
 
 impl<'a> CorrelationScope<'a> {
+    pub(super) fn for_responses(
+        request: &'a super::protocol::responses::CodexResponsesRequest,
+        context: super::client::CodexRequestContext<'a>,
+    ) -> Option<Self> {
+        request
+            .account_correlation
+            .as_deref()
+            .map(Self::KeyAccount)
+            .or_else(|| Self::for_request(context.client_api_key_id, context.installation_id))
+    }
+
     pub(super) fn for_request(
         client_api_key_id: Option<&'a ClientApiKeyId>,
         installation_id: Option<&'a str>,
@@ -62,6 +74,10 @@ fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
         CorrelationScope::ClientKey(key) => {
             digest.update(b"codex-client-key-correlation-v1\0");
             digest.update(key.as_str().as_bytes());
+        }
+        CorrelationScope::KeyAccount(account) => {
+            digest.update(b"codex-key-oauth-correlation-v1\0");
+            digest.update(account.as_bytes());
         }
         CorrelationScope::AccountInstallation(installation_id) => {
             digest.update(b"codex-account-correlation-v1\0");
@@ -162,6 +178,24 @@ fn map_fields(
     fields: &[&str],
 ) -> usize {
     let mut changed = 0;
+    // 仅处理协议已知的头副本，不扫描业务输入或其他扩展
+    if matches!(scope, CorrelationScope::KeyAccount(_)) {
+        for (key, value) in object.iter_mut() {
+            let name = key.strip_prefix("ws_request_header_").unwrap_or(key);
+            if (key.starts_with("ws_request_header_")
+                && (ID_FIELDS.contains(&name) || ID_HEADERS.contains(&name))
+                || matches!(
+                    key.as_str(),
+                    "session-id" | "thread-id" | "ws_request_header_oai_client_session"
+                ))
+                && let Value::String(raw) = value
+                && !raw.is_empty()
+            {
+                *raw = scoped_field_id(scope, name, raw);
+                changed += 1;
+            }
+        }
+    }
     for key in fields {
         if let Some(Value::String(value)) = object.get_mut(*key)
             && !value.is_empty()

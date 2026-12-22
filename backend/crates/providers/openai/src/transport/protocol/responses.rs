@@ -86,6 +86,8 @@ pub struct CodexResponsesRequest {
     /// 原始请求的 Guardian 身份，保留 HTTP 两侧冲突和 WS 帧边界的判定结果
     pub(crate) guardian_role: Option<CodexGuardianRole>,
     pub(crate) account_switch: Option<AccountSwitch>,
+    /// 选定 OAuth 账号后生成，仅参与本次请求的出站映射和连接匹配
+    pub(crate) account_correlation: Option<String>,
     /// 是否由客户端显式提供了 prompt cache key
     pub explicit_prompt_cache_key: bool,
     /// 客户端会话 ID
@@ -704,6 +706,10 @@ fn failure_error(value: &Value) -> Option<&Value> {
 }
 
 impl CodexResponsesRequest {
+    pub(crate) fn omit_session_ids(&self) -> bool {
+        self.account_switch.is_some() && self.account_correlation.is_none()
+    }
+
     /// 从客户端原始 Responses JSON object 构造上游请求
     ///
     /// 客户端提供的字段（含未知字段）原样保留在 `body` 中透传上游
@@ -714,6 +720,7 @@ impl CodexResponsesRequest {
             passthrough_headers: HeaderMap::new(),
             guardian_role: None,
             account_switch: None,
+            account_correlation: None,
             explicit_prompt_cache_key: false,
             client_conversation_id: None,
             client_session_id: None,

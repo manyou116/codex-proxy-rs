@@ -893,6 +893,9 @@
       "invalidTolerance": "請輸入 0 到 1440 之間的整數"
     },
     "requestOptions": {
+      "isolation": "帳號級會話隔離",
+      "isolationDescription": "為不同上游帳號分開映射 Codex OAuth Responses 的會話識別碼和快取鍵",
+      "isolationHelp": "關閉時僅按用戶端金鑰隔離，開啟後換號可能降低快取命中率，切換設定後可能需要重送完整歷史",
       "title": "請求設置",
       "residency": "資料駐留",
       "residencyPlaceholder": "us",

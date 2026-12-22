@@ -42,6 +42,7 @@ export function useSettingsForm() {
       idleTimeoutMs: null as number | null,
       streamIdleTimeoutMs: null as number | null,
     },
+    accountSessionIsolation: false,
     openaiRequestSettings: {
       requestCountry: { mode: 'default' } as OpenAiRequestCountry,
       oauthGuardianReviewModel: true,
@@ -162,6 +163,7 @@ export function useSettingsForm() {
   function applySettings(data: Awaited<ReturnType<typeof getSettings>>) {
     form.codexPrivacyPolicy = cloneDeep(data.codexPrivacyPolicy)
     form.configRevision = data.configRevision
+    form.accountSessionIsolation = data.providerSettings.openai?.accountSessionIsolation === true
     form.antigravityBackgroundRefresh = data.providerSettings.antigravity?.backgroundRefresh !== false
     form.openaiWebsocketPool = { ...data.openaiWebsocketPool }
     form.openaiRequestSettings = {
@@ -304,11 +306,14 @@ export function useSettingsForm() {
     await saveAction.run(async () => {
       const result = await updateSettings({
         configRevision: savedSettings.form.configRevision,
-        providerSettings: form.antigravityBackgroundRefresh === savedSettings.form.antigravityBackgroundRefresh
-          ? {}
-          : {
-              antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh },
-            },
+        providerSettings: {
+          ...(form.antigravityBackgroundRefresh !== savedSettings.form.antigravityBackgroundRefresh && {
+            antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh },
+          }),
+          ...(form.accountSessionIsolation !== savedSettings.form.accountSessionIsolation && {
+            openai: { accountSessionIsolation: form.accountSessionIsolation },
+          }),
+        },
         providerRequestProfiles: requestProfileChanges(
           savedSettings.form.providerRequestProfiles,
           form.providerRequestProfiles,

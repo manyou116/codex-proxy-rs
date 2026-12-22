@@ -893,6 +893,9 @@
       "invalidTolerance": "Enter a whole number from 0 to 1440"
     },
     "requestOptions": {
+      "isolation": "Account-level session isolation",
+      "isolationDescription": "Separate Codex OAuth Responses session IDs and cache keys by upstream account",
+      "isolationHelp": "When off, isolation uses only the client key. Switching accounts may reduce cache hits when enabled. Changing this setting may require replaying the full history.",
       "title": "Request settings",
       "residency": "Data residency",
       "residencyPlaceholder": "us",

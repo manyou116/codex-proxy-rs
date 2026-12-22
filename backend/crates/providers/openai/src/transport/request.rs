@@ -601,27 +601,49 @@ pub(crate) fn scope_request_to_account(
 }
 
 fn clear_cross_account_client_context(request: &mut CodexResponsesRequest) {
-    // 选号与连接归属已确定，只清理本次出站投影，即使缓存键和会话 ID 相同也保留缓存键
-    let session_ids = [
-        request.client_session_id.take(),
-        request.client_thread_id.take(),
-        request.codex_window_id.take(),
-    ];
-    // 请求 ID 有时复用线程或会话 ID，独立值仍按原规则传递
-    if request.client_request_id.is_some() && session_ids.contains(&request.client_request_id) {
+    // 隔离模式下由出站投影改写会话标识，换号仍须清除旧账号状态和追踪头
+    let omitted = request.omit_session_ids().then(|| {
+        [
+            request.client_session_id.take(),
+            request.client_thread_id.take(),
+            request.codex_window_id.take(),
+        ]
+    });
+    if request.client_request_id.is_some()
+        && omitted
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&request.client_request_id))
+    {
         request.client_request_id = None;
     }
+    let session_ids = omitted.as_ref().map(|ids| ids.as_slice());
     request.passthrough_headers.retain(|name, value| {
+        if session_ids.is_none()
+            && matches!(
+                name.as_str(),
+                "session-id" | "thread-id" | "x-codex-window-id"
+            )
+        {
+            return true;
+        }
         !CROSS_ACCOUNT_CLIENT_HEADERS.contains(&name.as_str())
             && !(name == "x-client-request-id"
-                && session_ids
-                    .iter()
-                    .flatten()
-                    .any(|id| value.as_bytes() == id.as_bytes()))
+                && session_ids.is_some_and(|ids| {
+                    ids.iter()
+                        .flatten()
+                        .any(|id| value.as_bytes() == id.as_bytes())
+                }))
     });
-    clear_cross_account_client_metadata(request.body_mut(), &session_ids);
-    if let (Some(raw), Some(switch)) = (&mut request.turn_metadata, &mut request.account_switch) {
-        clear_cross_account_turn_metadata(raw, &session_ids, Some(switch));
+    clear_cross_account_client_metadata(request.body_mut(), session_ids);
+    if let Some(raw) = &mut request.turn_metadata {
+        clear_cross_account_turn_metadata(
+            raw,
+            session_ids,
+            request
+                .account_switch
+                .as_mut()
+                .filter(|_| session_ids.is_some()),
+        );
     }
 }
 
@@ -634,13 +656,18 @@ fn is_session_metadata_key(name: &str) -> bool {
 
 fn clear_cross_account_client_metadata(
     metadata: &mut Map<String, Value>,
-    session_ids: &[Option<String>],
+    session_ids: Option<&[Option<String>]>,
 ) -> bool {
     let original_len = metadata.len();
     metadata.retain(|key, value| {
         let name = key.strip_prefix("ws_request_header_").unwrap_or(key);
         if name == "x-client-request-id" {
-            return !session_ids.iter().flatten().any(|id| value == id);
+            return !session_ids.is_some_and(|ids| ids.iter().flatten().any(|id| value == id));
+        }
+        if session_ids.is_none()
+            && (is_session_metadata_key(name) || matches!(name, "session-id" | "thread-id"))
+        {
+            return true;
         }
         key != "ws_request_header_oai_client_session"
             && !is_session_metadata_key(name)
@@ -668,7 +695,7 @@ fn clear_cross_account_client_metadata(
 
 fn clear_cross_account_turn_metadata(
     raw: &mut String,
-    session_ids: &[Option<String>],
+    session_ids: Option<&[Option<String>]>,
     switch: Option<&mut AccountSwitch>,
 ) -> bool {
     let Ok(Value::Object(mut metadata)) = serde_json::from_str(raw) else {

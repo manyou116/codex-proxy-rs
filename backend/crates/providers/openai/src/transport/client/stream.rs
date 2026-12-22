@@ -78,8 +78,8 @@ impl CodexBackendClient {
         super::super::correlation::scope_request(
             body,
             headers,
-            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
-            request.account_switch.is_some() && !match_history,
+            CorrelationScope::for_responses(request, context),
+            request.omit_session_ids() && !match_history,
             (self.protocol == OpenAiUpstreamProtocol::Codex)
                 .then_some(request.guardian_role)
                 .flatten(),
@@ -426,11 +426,13 @@ impl CodexBackendClient {
             request
                 .account_switch
                 .as_ref()
-                .zip(CorrelationScope::for_request(
-                    context.client_api_key_id,
-                    context.installation_id,
-                )),
+                .zip(CorrelationScope::for_responses(request, context)),
         );
+        // 即使客户端未提供会话头，开启隔离也不能命中旧模式的连接
+        if let Some(scope) = &request.account_correlation {
+            connection_profile.push_str("\0key-account:");
+            connection_profile.push_str(scope);
+        }
         if let Some(profile) = outbound_profile {
             connection_profile.push('\0');
             connection_profile.push_str(&profile);
@@ -521,7 +523,7 @@ impl CodexBackendClient {
             );
         }
         if plugin_payload.is_none() {
-            if can_reduce_history && request.account_switch.is_some() {
+            if can_reduce_history && request.omit_session_ids() {
                 super::super::correlation::omit_git_session_ids(websocket_request.body_mut());
             }
             prepare_input(websocket_request);

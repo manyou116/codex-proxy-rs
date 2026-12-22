@@ -316,6 +316,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   @detect-location="detectLocation"
                 />
                 <OpenAiRequestCard
+                  v-model:account-session-isolation="form.accountSessionIsolation"
                   v-model:request-country="form.openaiRequestSettings.requestCountry"
                   v-model:residency="form.openaiRequestSettings.residency"
                   v-model:account-routing-override="form.openaiRequestSettings.accountRoutingOverride"

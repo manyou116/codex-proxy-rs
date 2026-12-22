@@ -619,15 +619,18 @@ Responses 明确换号时清理 `traceparent`、`tracestate`、`sentry-trace`、
 
 ##### 会话标识与请求隔离
 
-Responses、Images 和 Search 的会话、线程及父子线程引用在出站时按 Client Key 记录 ID 稳定映射。
+默认情况下，Responses、Images 和 Search 的会话、线程及父子线程引用在出站时按 Client Key 记录 ID 稳定映射。
+
+开启[账号级会话隔离](#平台运行设置)后，Codex OAuth Responses 在选定账号后按 Client Key 与 OAuth 账号共同映射会话、线程、父线程、窗口、关联请求 ID 及缓存键。不同本地账号记录独立，正常 OAuth 续期不改变映射。换号首个完整请求也按新账号映射，不省略可映射的会话字段；仍清除旧账号轮次状态和追踪信息。切回原账号可恢复对应映射，但不保证缓存命中。安装身份和轮次字段规则不变，未提供缓存键时不补造。切换设置不会中断正在执行的请求，新请求使用新快照，不复用另一模式的 WS 连接，已知不兼容的增量续接要求客户端重发完整历史。
+
 预测请求的 `prediction_source_thread_id` 与 `forked_from_thread_id` 指向同一线程时使用同一映射。
 UUIDv7 输入保留原始毫秒时间戳和版本，
-随机部分按 Client Key 改写；其他标识映射为 UUIDv4 形状，不补造创建时间。
+随机部分按当前作用域改写；其他标识映射为 UUIDv4 形状，不补造创建时间。
 官方格式的窗口 ID 保留 `{映射后的 thread_id}:{原窗口序号}` 结构，`context_window_id` 作为独立标识处理；
 非官方格式的窗口 ID 按普通标识映射。
 同一 Client Key 内的原始标识在安装种子或画像变化后保持相同映射，不同 Client Key 使用独立的会话域。
 
-Responses 明确换号时，仅本次出站省略 `session_id`、`thread_id`、`window_id` 及对应的
+默认模式下，Responses 明确换号时，仅本次出站省略 `session_id`、`thread_id`、`window_id` 及对应的
 `session-id`、`thread-id`、`x-codex-window-id` 请求头。清理覆盖正文、`client_metadata`、turn metadata、
 WS 副本和已识别的 Desktop 自动 Git 上下文中的 `sessionId`、`threadId`。
 如果 `x-client-request-id` 复用了上述标识，网关移除该副本，请求头回退到本次网关请求 ID 的映射值。
@@ -639,14 +642,14 @@ HTTP 请求头、正文 metadata、WS 副本及已识别的 Desktop 自动 Git �
 请求 metadata 中的 `turn_id`、`parent_turn_id`、`root_turn_id`、`prediction_source_turn_id`，以及 `x-client-turn-id`、
 Images 的 `x-codex-image-turn-id` 和 Desktop 自动 Git 上下文的 `clientUserMessageId`。
 输入项元数据保持不变。Search 的会话 `id` 按同一 Client Key 域映射，只替换该值的原始字节，其余正文保持不变。
-同一 Client Key 下，换号前后的 `prompt_cache_key` 映射保持一致，即使原值与会话 ID 相同也会保留。未提供时不补造。
+默认模式下，同一 Client Key 换号前后的 `prompt_cache_key` 映射保持一致，即使原值与会话 ID 相同也会保留。未提供时不补造。
 同一会话换号并提交完整历史时，上游可复用仍有效的匹配前缀缓存，实际命中以返回用量为准。
 官方 Guardian 缓存键中的 UUID 与本次父线程或分类来源线程匹配时，保留 `guardian:` 或
 `guardian-v2:` 前缀并映射同一线程 UUID。其他缓存键按整个值映射。
 受信任插件可读取原始请求，自行生成身份并在 `outbound` 改写完整请求与关联字段；宿主不重新派生或补回业务字段，
 实际选号与计费归属保持不变，详见 [SDK 出站请求准备](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#上游出站准备)。
 续接 response ID、历史 item/call ID、业务正文和未知扩展不参与映射，
-上游可以通过稳定标识关联同一 Client Key 下跨账号的会话；原生 response ID、连接和账号状态仍遵守各自续接归属
+默认模式下上游可以通过稳定标识关联同一 Client Key 下跨账号的会话；原生 response ID、连接和账号状态仍遵守各自续接归属
 
 `x-codex-turn-metadata` 请求头与 `client_metadata` 内的同名字段分别处理并转发，
 其中安装身份按账号生成，会话关联标识遵循上述 Client Key 映射规则。
@@ -2816,7 +2819,11 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 {"providerSettings":{"antigravity":{"backgroundRefresh":false}}}
 ```
 
-这是设置更新中的一个字段，完整请求仍须携带 `configRevision` 和其他必填项。Antigravity 的 `backgroundRefresh` 默认 `true`，控制 OAuth 账号的额度与模型目录查询：
+这是设置更新中的一个字段，完整请求仍须携带 `configRevision` 和其他必填项。
+
+`providerSettings.openai.accountSessionIsolation` 为布尔值，默认 `false`。在「系统配置 → 上游 → OpenAI → 请求设置」中切换「账号级会话隔离」后保存。提交 `{"providerSettings":{"openai":{"accountSessionIsolation":true}}}` 启用，提交 `false` 或空的 `openai` 对象恢复默认。仅影响 [Codex OAuth Responses 出站关联](#会话标识与请求隔离)，不改变调度或计费。
+
+Antigravity 的 `backgroundRefresh` 默认 `true`，控制 OAuth 账号的额度与模型目录查询：
 
 | 条件 | OAuth 账号查询行为 |
 | --- | --- |

@@ -7886,6 +7886,110 @@ async fn explicit_session_id_should_override_turn_specific_prompt_cache_keys_for
 
 #[tokio::test]
 async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_state_owner() {
+    verify_quota_switch(false).await;
+}
+
+#[tokio::test]
+async fn account_isolation_rotates_on_quota_switch_and_keeps_new_session() {
+    verify_quota_switch(true).await;
+}
+
+fn isolation_settings(enabled: bool) -> Option<OpaqueProviderData> {
+    enabled.then(|| {
+        OpaqueProviderData::new(
+            json!({"accountSessionIsolation":true})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+    })
+}
+
+#[tokio::test]
+async fn account_isolation_mode_change_requires_replay_before_sending_delta() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_bounded_session_state").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(CAPTURE_COMPLETED_SSE),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let attempt = |id: &str, enabled| {
+        context_for_request(
+            RequestAttemptContext::new(
+                ModelRequestId::new(id).unwrap(),
+                ClientApiKeyId::new("key_toggle").unwrap(),
+            )
+            .with_request_location(Some(global_request_location()))
+            .with_provider_settings(isolation_settings(enabled)),
+            CancellationToken::new(),
+        )
+    };
+    for enabled in [false, true] {
+        let mut stream = Arc::clone(&provider)
+            .execute(
+                planned_request("openai", http_generate_operation()),
+                attempt("req_before_toggle", !enabled),
+            )
+            .await
+            .unwrap();
+        let mut state = None;
+        while let Some(event) = stream.next().await {
+            if let Some(update) = event.unwrap().session_update() {
+                state = Some(update.clone());
+            }
+        }
+        drop(stream);
+        let state = state.expect("session update");
+        assert_eq!(
+            state.payload().contains_key("account_correlation"),
+            !enabled
+        );
+        let payload =
+            json!({"model":"gpt-5.4", "input":"delta", "previous_response_id":"resp_previous"});
+        let generation = GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("openai", payload.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+        )
+        .with_provider_session_state(state);
+        let result = Arc::clone(&provider)
+            .execute(
+                planned_request("openai", Operation::Generate(generation)),
+                attempt("req_toggle", enabled),
+            )
+            .await;
+        let Err(error) = result else {
+            panic!("must require replay")
+        };
+        assert_eq!(
+            error.kind(),
+            ProviderErrorKind::ContinuationRecoveryRequired
+        );
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+async fn verify_quota_switch(isolated: bool) {
+    let attempt = |id: &str| {
+        context_for_request(
+            RequestAttemptContext::new(
+                ModelRequestId::new(id).unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            )
+            .with_request_location(Some(global_request_location()))
+            .with_provider_settings(isolation_settings(isolated)),
+            CancellationToken::new(),
+        )
+    };
     let store = Arc::new(MemoryAccountStore::default());
     let first_account_id = "acct_affinity_switch_a";
     let second_account_id = "acct_affinity_switch_b";
@@ -7927,7 +8031,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                 "openai",
                 Operation::Generate(GenerateRequest::from_protocol_payload(first_payload)),
             ),
-            context("req_affinity_switch_first", CancellationToken::new()),
+            attempt("req_affinity_switch_first"),
         )
         .await
         .expect("prepare first affinity request");
@@ -8002,7 +8106,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                         second_payload.clone(),
                     )),
                 ),
-                context(request_id, CancellationToken::new()),
+                attempt(request_id),
             )
             .await
             .expect("prepare affinity request");
@@ -8030,9 +8134,18 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             .get("ws_request_header_oai_client_session")
             .is_none()
     );
-    assert_eq!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
-    assert!(body.get("session_id").is_none());
-    assert!(!second_request.headers.contains_key("session-id"));
+    if isolated {
+        assert_ne!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
+        assert_eq!(body["session_id"], body["prompt_cache_key"]);
+        assert_eq!(
+            second_request.headers["session-id"],
+            body["session_id"].as_str().unwrap()
+        );
+    } else {
+        assert_eq!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
+        assert!(body.get("session_id").is_none());
+        assert!(!second_request.headers.contains_key("session-id"));
+    }
     assert_ne!(
         second_request.headers["x-client-request-id"],
         first_body["session_id"].as_str().unwrap()
@@ -8052,15 +8165,14 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
         ])
     );
-    assert_eq!(third_body["session_id"], first_body["session_id"]);
-    assert_eq!(
-        third_body["prompt_cache_key"],
-        first_body["prompt_cache_key"]
-    );
-    assert_eq!(
-        third_body["client_metadata"]["ws_request_header_oai_client_session"],
-        "old-client-session"
-    );
+    assert_eq!(third_body["session_id"], body["prompt_cache_key"]);
+    assert_eq!(third_body["prompt_cache_key"], body["prompt_cache_key"]);
+    let copy = &third_body["client_metadata"]["ws_request_header_oai_client_session"];
+    if isolated {
+        assert_scoped_id(copy.as_str().unwrap(), "old-client-session");
+    } else {
+        assert_eq!(copy, "old-client-session");
+    }
 }
 
 #[tokio::test]
