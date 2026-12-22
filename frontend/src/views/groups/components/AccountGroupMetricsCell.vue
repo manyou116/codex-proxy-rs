@@ -123,7 +123,7 @@ const metrics = computed<MetricItem[]>(() => {
         <span class="sr-only">{{ metric.label }}</span>
       </dt>
       <dd class="m-0 font-mono font-semibold tabular-nums" :class="toneClasses[metric.tone]">
-        <ZPopover v-if="metric.breakdown" trigger="hover-click" placement="top">
+        <ZPopover v-if="metric.breakdown" :trigger="['hover', 'click']" placement="top">
           <template #reference="{ open }">
             <button type="button" :aria-expanded="open" aria-haspopup="dialog" :aria-label="`${metric.label} ${metric.value}`" class="cursor-pointer border-0 bg-transparent p-0 text-inherit underline decoration-dotted underline-offset-2">
               {{ metric.value }}

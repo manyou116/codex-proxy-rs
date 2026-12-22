@@ -72,7 +72,7 @@ const presentation = computed(() =>
 </script>
 
 <template>
-  <ZPopover v-if="pause" trigger="hover-click" placement="right" :offset="12">
+  <ZPopover v-if="pause" :trigger="['hover', 'click']" placement="right" :offset="12">
     <template #reference="{ open }">
       <button type="button" :aria-expanded="open" aria-haspopup="dialog" class="inline-flex cursor-pointer flex-col items-center gap-1 border-0 bg-transparent p-0 text-z-xs leading-tight font-emphasis text-z-purple-text">
         <span>{{ t('accounts.status.pluginPaused') }}</span>
@@ -92,7 +92,7 @@ const presentation = computed(() =>
       </div>
     </section>
   </ZPopover>
-  <ZPopover v-if="!pause || status !== 'normal' || presentation.hasDetail" :disabled="!presentation.hasDetail" trigger="hover-click" placement="right" :offset="12">
+  <ZPopover v-if="!pause || status !== 'normal' || presentation.hasDetail" :disabled="!presentation.hasDetail" :trigger="['hover', 'click']" placement="right" :offset="12">
     <template #reference="{ open }">
       <component
         :is="presentation.hasDetail ? 'button' : 'span'"

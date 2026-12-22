@@ -41,6 +41,10 @@ pub struct SettingsValues {
     #[serde(default)]
     pub(crate) prompt_rewrite_rules: Arc<[super::prompt_rewrite::PromptRewriteRule]>,
     #[serde(default)]
+    pub(crate) session_error_protection: crate::account::SessionErrorProtection,
+    #[serde(skip, default = "initial_protection_revision")]
+    pub(crate) session_error_protection_revision: u64,
+    #[serde(default)]
     pub(crate) account_error_protection: crate::account::AccountErrorProtection,
     #[serde(skip, default = "initial_protection_revision")]
     pub(crate) account_error_protection_revision: u64,
@@ -63,6 +67,7 @@ pub struct SettingsValues {
     pub(crate) openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     pub(crate) openai_request_settings: crate::settings::OpenAiRequestSettings,
     pub(crate) account_affinity: crate::account::AccountAffinity,
+    pub(crate) migrate_session_on_account_loss: bool,
     pub(crate) max_account_rotations: u32,
     pub(crate) session_affinity_ttl_hours: u32,
     pub(crate) responses_max_decompressed_body_bytes: u64,
@@ -71,6 +76,7 @@ pub struct SettingsValues {
     pub(crate) quota_reset_window_weights: crate::account::QuotaResetConfig,
     pub(crate) rotation_strategy: String,
     pub(crate) model_mappings: Arc<BTreeMap<String, String>>,
+    pub(crate) require_codex_client: bool,
     pub(crate) min_codex_desktop_version: Option<String>,
     pub(crate) min_codex_cli_version: Option<String>,
 }
@@ -86,6 +92,17 @@ impl SettingsValues {
         rules: Vec<super::prompt_rewrite::PromptRewriteRule>,
     ) -> Self {
         self.prompt_rewrite_rules = rules.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_error_protection(
+        mut self,
+        policy: crate::account::SessionErrorProtection,
+        revision: u64,
+    ) -> Self {
+        self.session_error_protection = policy;
+        self.session_error_protection_revision = revision;
         self
     }
 
@@ -132,6 +149,12 @@ impl SettingsValues {
         affinity: crate::account::AccountAffinity,
     ) -> Self {
         self.account_affinity = affinity;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_migrate_session_on_account_loss(mut self, enabled: bool) -> Self {
+        self.migrate_session_on_account_loss = enabled;
         self
     }
 
@@ -284,6 +307,8 @@ impl SettingsValues {
     ) -> Self {
         Self {
             prompt_rewrite_rules: Default::default(),
+            session_error_protection: Default::default(),
+            session_error_protection_revision: 1,
             account_error_protection: Default::default(),
             account_error_protection_revision: 1,
             request_profiles: Arc::default(),
@@ -305,6 +330,7 @@ impl SettingsValues {
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             account_affinity: crate::account::AccountAffinity::default(),
+            migrate_session_on_account_loss: true,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
@@ -312,6 +338,7 @@ impl SettingsValues {
             quota_reset_window_weights: crate::account::QuotaResetConfig::default(),
             rotation_strategy: rotation_strategy.into(),
             model_mappings: Arc::new(model_mappings),
+            require_codex_client: false,
             min_codex_desktop_version,
             min_codex_cli_version,
         }
@@ -321,6 +348,17 @@ impl SettingsValues {
     pub fn with_model_mappings(mut self, mappings: BTreeMap<String, String>) -> Self {
         self.model_mappings = Arc::new(mappings);
         self
+    }
+
+    #[must_use]
+    pub const fn with_require_codex_client(mut self, required: bool) -> Self {
+        self.require_codex_client = required;
+        self
+    }
+
+    #[must_use]
+    pub const fn require_codex_client(&self) -> bool {
+        self.require_codex_client
     }
 
     #[must_use]

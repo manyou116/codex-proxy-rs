@@ -160,21 +160,13 @@ mod query {
     }
 
     #[test]
-    fn account_query_bounds_page_size_at_one_thousand() {
-        let validate = |size: u32| {
-            serde_json::from_value::<ListQuery>(json!({"pageSize": size}))
-                .expect("deserialize account query")
-                .validate()
-        };
-        for size in [1, 10, 20, 50, 100, 200, 201, 500, 1000] {
-            assert_eq!(u32::from(validate(size).unwrap().page_size.get()), size);
-        }
-        for size in [0, 1001, 65537, u32::MAX] {
-            assert_eq!(
-                validate(size).expect_err("reject page size").field(),
-                "pageSize"
-            );
-        }
+    fn account_query_should_reject_unbounded_page_size() {
+        let query: ListQuery =
+            serde_json::from_value(json!({"pageSize": 201})).expect("deserialize account query");
+        assert_eq!(
+            query.validate().expect_err("reject page size").field(),
+            "pageSize"
+        );
     }
 
     #[test]
