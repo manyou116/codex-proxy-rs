@@ -3,6 +3,10 @@ name: Release
 on:
   push:
     branches: [main]
+    # 路径过滤只作用于分支推送，版本标签始终构建
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
     tags: ['v[0-9]*.[0-9]*.[0-9]*']
   workflow_dispatch:
     inputs:
@@ -23,7 +27,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  # 开发版只抢占构建任务，不取消已进入发布锁的签名和清单更新
+  group: release-${{ inputs.tag || (github.ref == 'refs/heads/main' && github.run_id) || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -38,6 +43,8 @@ jobs:
       contents: read
       actions: read
     outputs:
+      # 只有 main 自动构建共享抢占组；手动重跑与发行任务按运行编号隔离
+      build_group: ${{ steps.version.outputs.tag == 'dev' && github.run_attempt == '1' && 'dev' || github.run_id }}
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       build_time: ${{ steps.version.outputs.build_time }}
@@ -210,6 +217,9 @@ jobs:
       ref: ${{ needs.release-info.outputs.git_sha }}
 
   frontend:
+    concurrency:
+      group: release-frontend-${{ needs.release-info.outputs.build_group }}
+      cancel-in-progress: true
     needs: release-info
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -227,6 +237,9 @@ jobs:
           upload-artifact: 'true'
 
   build-docker-binary:
+    concurrency:
+      group: release-binary-${{ matrix.arch }}-${{ needs.release-info.outputs.build_group }}
+      cancel-in-progress: true
     name: build-docker-binary (${{ matrix.os }}-${{ matrix.arch }})
     needs: release-info
     strategy:
@@ -354,6 +367,9 @@ jobs:
           compression-level: 0
 
   build-docker-image:
+    concurrency:
+      group: release-image-${{ matrix.arch }}-${{ needs.release-info.outputs.build_group }}
+      cancel-in-progress: true
     name: build-docker-image (${{ matrix.dockerPlatform }})
     needs: [release-info, frontend, build-docker-binary]
     strategy:
@@ -421,14 +437,13 @@ jobs:
           file: deploy/Dockerfile
           target: runtime-prebuilt
           platforms: ${{ matrix.dockerPlatform }}
-          push: true
+          # main 的双架构中间产物仅按摘要推送，版本发布保留原有架构标签
+          outputs: ${{ needs.release-info.outputs.tag == 'dev' && format('type=image,name={0}/{1},push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, env.IMAGE_NAME) || 'type=registry' }}
           build-args: |
             CPR_PREBUILT_DIR=dist/docker
           no-cache-filters: |
             runtime-base
             runtime-prebuilt
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.os }}-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.os }}-${{ matrix.arch }},mode=min
           provenance: mode=max
           sbom: true
           labels: |
@@ -436,7 +451,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.release-info.outputs.version }}
             org.opencontainers.image.revision=${{ needs.release-info.outputs.git_sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.release-info.outputs.git_sha }}-${{ matrix.arch }}
+          tags: ${{ needs.release-info.outputs.tag != 'dev' && format('{0}/{1}:sha-{2}-{3}', env.REGISTRY, env.IMAGE_NAME, needs.release-info.outputs.git_sha, matrix.arch) || '' }}
 
       - name: Verify exact app image digest
         uses: ./.github/actions/verify-container
@@ -590,6 +605,15 @@ jobs:
           DIGEST: ${{ steps.manifest.outputs.digest }}
         run: |
           image="$REGISTRY/$IMAGE_NAME"
+          # 发布锁内复查 main；允许后续纯文档提交，禁止迟到的旧构建回退 dev
+          if [[ $TAG == dev ]]; then
+            git fetch --quiet --no-tags --depth=1 origin refs/heads/main
+            changed=$(git diff --name-only "$GITHUB_SHA" FETCH_HEAD -- . ':(exclude)docs/**' ':(exclude,top,glob)*.md')
+            if [[ -n $changed ]]; then
+              echo '::notice::main has newer build inputs; keeping the verified SHA image only'
+              exit 0
+            fi
+          fi
           tags=(-t "$image:$TAG")
           if [[ $TAG == v* && $TAG != *-* ]]; then tags+=(-t "$image:latest"); fi
           docker buildx imagetools create "${tags[@]}" "$image@$DIGEST"

@@ -32,6 +32,7 @@ runs:
       run: echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
 
     - name: Cache Rust dependencies
+      id: rust-cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: backend -> target
@@ -61,6 +62,8 @@ runs:
         else
           cargo build --release --locked --timings --target "$BUILD_TARGET" --bin codex-proxy-rs
         fi
+        printf 'Rust `%s` · dependency cache exact hit: `%s` · build (incl. builder startup): `%ss`\n' \
+          "$BUILD_TARGET" '${{ steps.rust-cache.outputs.cache-hit }}' "$SECONDS" >> "$GITHUB_STEP_SUMMARY"
         "target/$BUILD_TARGET/release/$BUILD_BINARY" --help
         "target/$BUILD_TARGET/release/$BUILD_BINARY" --version
         mkdir -p "../dist/binaries/$BUILD_PLATFORM"
