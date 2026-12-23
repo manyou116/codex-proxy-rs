@@ -20,28 +20,6 @@ pub(crate) fn oauth_identity_key(account: &gateway_core::account::ProviderAccoun
     hex::encode(hash.finalize())
 }
 
-pub(crate) fn account_session_isolation(
-    settings: &gateway_core::account::OpaqueProviderData,
-) -> Option<bool> {
-    settings
-        .expose_to_provider()
-        .get("accountSessionIsolation")?
-        .as_bool()
-}
-
-/// 仅用于 OAuth Responses 出站关联和续接归属，不改变选号使用的逻辑会话
-pub(crate) fn account_correlation_scope(
-    key: &gateway_core::policy::ClientApiKeyId,
-    oauth_identity: &str,
-) -> String {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    digest.update(b"codex-key-oauth-scope-v1\0");
-    digest.update(oauth_identity.as_bytes()); // 固定长度的账号身份摘要
-    digest.update(key.as_str().as_bytes());
-    hex::encode(digest.finalize())
-}
-
 /// 只有能识别出的后代线程禁止迁移会话；没有身份的普通客户端沿用现有调度
 pub(crate) fn follows_session_with_headers(
     body: &Map<String, Value>,

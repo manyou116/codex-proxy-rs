@@ -334,7 +334,6 @@ pub struct RequestAttemptContext {
     pricing: Arc<crate::metering::PricingOverrides>,
     request_profile: Option<crate::account::OpaqueProviderData>,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
-    provider_settings: Option<crate::account::OpaqueProviderData>,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     request_location: Option<crate::account::RequestLocation>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
@@ -446,15 +445,6 @@ impl RequestAttemptContext {
     }
 
     #[must_use]
-    pub fn with_provider_settings(
-        mut self,
-        settings: Option<crate::account::OpaqueProviderData>,
-    ) -> Self {
-        self.provider_settings = settings;
-        self
-    }
-
-    #[must_use]
     pub fn with_openai_request_settings(
         mut self,
         settings: crate::settings::OpenAiRequestSettings,
@@ -485,7 +475,6 @@ impl RequestAttemptContext {
             prompt_rewrite_rules: None,
             pricing: Arc::default(),
             openai_websocket_pool: Default::default(),
-            provider_settings: None,
             openai_request_settings: Default::default(),
             request_location: None,
             privacy: None,
@@ -776,11 +765,6 @@ impl AttemptContext {
     #[must_use]
     pub const fn openai_websocket_pool(&self) -> &crate::settings::OpenAiWebSocketPoolSettings {
         &self.request.openai_websocket_pool
-    }
-
-    #[must_use]
-    pub const fn provider_settings(&self) -> Option<&crate::account::OpaqueProviderData> {
-        self.request.provider_settings.as_ref()
     }
 
     #[must_use]
@@ -1428,8 +1412,16 @@ impl CoordinatedEvent {
     }
 }
 
+/// 仅在当前请求实际选中对应平台时生效
+struct ProviderDenial {
+    provider: ProviderKind,
+    error: GatewayError,
+}
+
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("client access denied for the selected provider")]
+    ClientAccess(GatewayError),
     #[error("execution store failed")]
     Store(#[from] StoreError),
     #[error("provider `{provider}` is not registered")]

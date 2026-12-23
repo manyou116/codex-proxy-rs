@@ -227,10 +227,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "宽松",
         "preferred": "优先",
         "strict": "严格",
-        "relaxedHelp": "宽松：会话内请求直接按调度策略选号，不优先主账号",
         "preferredHelp": "优先：优先使用主账号，繁忙时可临时分流",
         "strictHelp": "严格：优先沿用同一账号，启用排队时等待繁忙账号"
       },
@@ -601,7 +599,7 @@
       "restrictionsDescription": "低于最低版本的客户端需先升级",
       "requireCodexClient": "官方客户端",
       "official": "官方",
-      "officialHelp": "选择「官方」后，所有平台仅允许已识别的 Codex 客户端调用模型",
+      "officialHelp": "选择「官方」后，仅允许已识别的 Codex 客户端调用 OpenAI",
       "allHelp": "选择「全部」后，仍会检查已设置的最低版本",
       "identificationHelp": "网关根据请求头识别客户端，无法防止伪造",
       "openGuide": "查看安装与升级说明",
@@ -893,9 +891,6 @@
       "invalidTolerance": "请输入 0 到 1440 之间的整数"
     },
     "requestOptions": {
-      "isolation": "账号级会话隔离",
-      "isolationDescription": "为不同上游账号分开映射 Codex OAuth Responses 的会话标识和缓存键",
-      "isolationHelp": "关闭时仅按客户端密钥隔离，开启后换号可能降低缓存命中率，切换设置后可能需要重发完整历史",
       "title": "请求设置",
       "residency": "数据驻留",
       "residencyPlaceholder": "us",

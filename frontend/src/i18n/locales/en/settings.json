@@ -227,10 +227,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "Relaxed",
         "preferred": "Preferred",
         "strict": "Strict",
-        "relaxedHelp": "Relaxed: use the scheduling policy without preferring the session's primary account",
         "preferredHelp": "Preferred mode favors the primary account and allows temporary spillover when busy",
         "strictHelp": "Strict mode reuses the same account and waits when queuing is enabled"
       },
@@ -601,7 +599,7 @@
       "restrictionsDescription": "Clients below the minimum version must upgrade",
       "requireCodexClient": "Official only",
       "official": "Official",
-      "officialHelp": "With “Official” selected, all providers accept model requests only from recognized Codex clients",
+      "officialHelp": "With “Official” selected, only recognized Codex clients can use OpenAI",
       "allHelp": "With “All” selected, configured minimum versions still apply",
       "identificationHelp": "The gateway identifies clients by request headers, which can be forged",
       "openGuide": "View installation and upgrade instructions",
@@ -893,9 +891,6 @@
       "invalidTolerance": "Enter a whole number from 0 to 1440"
     },
     "requestOptions": {
-      "isolation": "Account-level session isolation",
-      "isolationDescription": "Separate Codex OAuth Responses session IDs and cache keys by upstream account",
-      "isolationHelp": "When off, isolation uses only the client key. Switching accounts may reduce cache hits when enabled. Changing this setting may require replaying the full history.",
       "title": "Request settings",
       "residency": "Data residency",
       "residencyPlaceholder": "us",

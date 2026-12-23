@@ -762,12 +762,6 @@ pub struct RoutingPlan {
     overload_retry_delays_seconds: Arc<[u32]>,
     pricing: Arc<crate::metering::PricingOverrides>,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
-    provider_settings: Arc<
-        std::collections::BTreeMap<
-            crate::identity::ProviderKind,
-            crate::account::OpaqueProviderData,
-        >,
-    >,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     request_location: Option<crate::account::RequestLocation>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
@@ -846,14 +840,6 @@ impl RoutingPlan {
     #[must_use]
     pub const fn openai_websocket_pool(&self) -> &crate::settings::OpenAiWebSocketPoolSettings {
         &self.openai_websocket_pool
-    }
-
-    #[must_use]
-    pub(crate) fn provider_settings(
-        &self,
-        kind: &crate::identity::ProviderKind,
-    ) -> Option<&crate::account::OpaqueProviderData> {
-        self.provider_settings.get(kind)
     }
 
     #[must_use]

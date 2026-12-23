@@ -111,28 +111,9 @@ impl CodexProvider {
             crate::credential::CodexRuntimeAuthentication::OAuth(_)
         )
         .then(|| crate::request_identity::oauth_identity_key(lease.account()));
-        if context
-            .provider_settings()
-            .and_then(crate::request_identity::account_session_isolation)
-            .unwrap_or(false)
-        {
-            upstream_request.account_correlation = oauth_identity.as_deref().map(|identity| {
-                crate::request_identity::account_correlation_scope(
-                    context.client_api_key_ref(),
-                    identity,
-                )
-            });
-        }
-        // 旧快照没有隔离域，不能把原生增量接到另一种模式的响应或连接上
-        let correlation_changed = previous_session
-            .as_ref()
-            .is_some_and(|state| state.account_correlation != upstream_request.account_correlation);
-        if correlation_changed && continuation_requested {
-            return Err(continuation_replay_required_error("scope_unavailable"));
-        }
         let native_owner = context.continuation().and_then(ContinuationBinding::pinned);
-        let state_owner_cross_account = correlation_changed
-            || native_owner.is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
+        let state_owner_cross_account = native_owner
+            .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
             || context
                 .account_state_owner()
                 .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
@@ -367,7 +348,6 @@ impl CodexProvider {
                 account_id: lease.account_id().as_str().to_owned(),
                 reviewer_model,
                 oauth_identity,
-                account_correlation: upstream_request.account_correlation.clone(),
                 credential_revision: matches!(
                     lease.authentication(),
                     crate::credential::CodexRuntimeAuthentication::ApiKey(_)
@@ -768,7 +748,7 @@ impl CodexProvider {
                 }
                 (
                     video.affinity(http, &middleware_headers, context.client_api_key_ref()),
-                    video.body.clone(),
+                    video.scoped_body(context.client_api_key_ref(), lease.account_id())?,
                     http.payload().context(),
                     video.model.clone(),
                 )
@@ -954,8 +934,6 @@ pub(super) struct OpenAiSessionState {
     pub(super) credential_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) oauth_identity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) account_correlation: Option<String>,
     pub(super) conversation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reasoning_effort_override: Option<String>,
@@ -975,7 +953,6 @@ struct OpenAiSessionCapture {
     reviewer_model: Option<String>,
     credential_revision: Option<u64>,
     oauth_identity: Option<String>,
-    account_correlation: Option<String>,
     conversation_id: Option<String>,
     reasoning_effort_override: Option<String>,
     response_store: bool,
@@ -1018,7 +995,6 @@ fn encode_openai_session_capture(
         reviewer_model: capture.reviewer_model.clone(),
         credential_revision: capture.credential_revision,
         oauth_identity: capture.oauth_identity.clone(),
-        account_correlation: capture.account_correlation.clone(),
         conversation_id: capture.conversation_id.clone(),
         reasoning_effort_override: capture.reasoning_effort_override.clone(),
         continuation_scope,
@@ -1129,6 +1105,7 @@ fn codex_request_context<'a>(
 ) -> CodexRequestContext<'a> {
     CodexRequestContext {
         client_api_key_id: Some(context.client_api_key_ref()),
+        provider_account_id: Some(account.id()),
         cookie_header: cookie_header.map(ExposeSecret::expose_secret),
         account_selection,
         ..CodexRequestContext::auxiliary(

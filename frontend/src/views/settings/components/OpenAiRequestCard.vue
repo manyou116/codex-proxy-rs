@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SelectOption } from '@codex-proxy/ui/select'
 import type { OpenAiRequestCountry } from '@/api'
-import { ZCard, ZFormItem, ZInput, ZSelect, ZSwitch } from '@codex-proxy/ui'
+import { ZCard, ZFormItem, ZInput, ZSelect } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CountryCodeField from '@/components/CountryCodeField.vue'
@@ -10,7 +10,6 @@ import HelpPopover from '@/components/HelpPopover.vue'
 defineProps<{ disabled: boolean }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const accountSessionIsolation = defineModel<boolean>('accountSessionIsolation', { required: true })
 const requestCountry = defineModel<OpenAiRequestCountry>('requestCountry', { required: true })
 const residency = defineModel<string>('residency', { required: true })
 const accountRoutingOverride = defineModel<string>('accountRoutingOverride', { required: true })
@@ -88,21 +87,6 @@ function setMode(mode: OpenAiRequestCountry['mode'] | undefined) {
           <HelpPopover :label="t('common.form.fieldHelp', { label: t('settings.requestOptions.accountRoutingOverride') })" :content="t('settings.requestOptions.accountRoutingOverrideHelp')" />
         </template>
         <ZInput v-model="accountRoutingOverride" :aria-label="t('settings.requestOptions.accountRoutingOverride')" :placeholder="t('settings.requestOptions.accountRoutingPlaceholder')" :disabled="disabled" clearable />
-      </ZFormItem>
-      <ZFormItem class="col-span-full" :show-message="false" :label="t('settings.requestOptions.isolation')" :description="t('settings.requestOptions.isolationDescription')">
-        <template #label-extra>
-          <HelpPopover :label="t('common.form.fieldHelp', { label: t('settings.requestOptions.isolation') })" :content="t('settings.requestOptions.isolationHelp')" />
-        </template>
-        <ZSwitch
-          v-model="accountSessionIsolation"
-          :aria-label="t('settings.requestOptions.isolation')"
-          :aria-description="t('settings.requestOptions.isolationDescription')"
-          :active-text="t('common.values.on')"
-          :inactive-text="t('common.values.off')"
-          inline-prompt
-          :width="56"
-          :disabled="disabled"
-        />
       </ZFormItem>
     </div>
   </ZCard>

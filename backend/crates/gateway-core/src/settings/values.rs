@@ -65,7 +65,6 @@ pub struct SettingsValues {
     pub(crate) overload_retry_delays_seconds: Arc<[u32]>,
     pub(crate) openai_guardian_reserved_concurrency: u32,
     pub(crate) openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
-    pub(crate) provider_settings: Arc<BTreeMap<ProviderKind, crate::account::OpaqueProviderData>>,
     pub(crate) openai_request_settings: crate::settings::OpenAiRequestSettings,
     pub(crate) account_affinity: crate::account::AccountAffinity,
     pub(crate) migrate_session_on_account_loss: bool,
@@ -205,23 +204,6 @@ impl SettingsValues {
     }
 
     #[must_use]
-    pub fn with_provider_settings(
-        mut self,
-        settings: BTreeMap<ProviderKind, crate::account::OpaqueProviderData>,
-    ) -> Self {
-        self.provider_settings = Arc::new(settings);
-        self
-    }
-
-    #[must_use]
-    pub fn provider_settings(
-        &self,
-        kind: &ProviderKind,
-    ) -> Option<&crate::account::OpaqueProviderData> {
-        self.provider_settings.get(kind)
-    }
-
-    #[must_use]
     pub fn with_openai_request_settings(
         mut self,
         settings: crate::settings::OpenAiRequestSettings,
@@ -346,7 +328,6 @@ impl SettingsValues {
             overload_retry_delays_seconds: Arc::from([30, 60, 120]),
             openai_guardian_reserved_concurrency: 0,
             openai_websocket_pool: Default::default(),
-            provider_settings: Arc::default(),
             openai_request_settings: Default::default(),
             account_affinity: crate::account::AccountAffinity::default(),
             migrate_session_on_account_loss: true,

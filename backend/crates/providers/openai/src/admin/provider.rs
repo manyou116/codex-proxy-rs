@@ -179,18 +179,6 @@ impl PrivacyPolicyAdmin for CodexPrivacy {
 
 #[async_trait]
 impl ProviderAdmin for OpenAiAdminProvider {
-    fn validate_settings(&self, settings: &OpaqueProviderData) -> Result<(), ProviderAdminError> {
-        let fields = settings.expose_to_provider();
-        if fields.is_empty()
-            || (fields.len() == 1
-                && crate::request_identity::account_session_isolation(settings).is_some())
-        {
-            Ok(())
-        } else {
-            Err(provider_admin_error(ProviderAdminErrorKind::Invalid))
-        }
-    }
-
     fn compare_replay(&self, before: &ReplayAttempt, first: &ReplayAttempt) -> ReplayComparison {
         super::replay::compare(before, first)
     }

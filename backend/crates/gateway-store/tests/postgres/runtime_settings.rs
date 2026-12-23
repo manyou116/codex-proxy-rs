@@ -42,7 +42,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             overload_wait_action: OverloadWaitAction::SwitchAccount,
             overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: 0,
-            account_affinity: gateway_core::account::AccountAffinity::Relaxed,
+            account_affinity: gateway_core::account::AccountAffinity::Strict,
             migrate_session_on_account_loss: true,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,
@@ -671,17 +671,6 @@ async fn openai_request_settings_round_trip_into_snapshot() {
             residency: enabled.then(|| "us".to_owned()),
             account_routing_override: enabled.then(|| "us_cr".to_owned()),
         };
-        let platform = gateway_core::identity::ProviderKind::new("openai").unwrap();
-        let options = gateway_core::account::OpaqueProviderData::new(
-            serde_json::json!({"accountSessionIsolation": !enabled})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        update
-            .values
-            .provider_settings
-            .insert(platform.clone(), options.clone());
         update.values.openai_request_settings = headers.clone();
         repository.update_runtime_settings(update).await.unwrap();
         let saved = repository.load_runtime_settings().await.unwrap();
@@ -716,10 +705,6 @@ async fn openai_request_settings_round_trip_into_snapshot() {
         assert_eq!(
             snapshot.settings.openai_request_settings().request_country,
             country
-        );
-        assert_eq!(
-            snapshot.settings.provider_settings(&platform),
-            Some(&options)
         );
         assert_eq!(snapshot.settings.openai_request_settings(), &headers);
         assert_eq!(snapshot.config_revision, saved.config_revision);
@@ -1368,7 +1353,7 @@ async fn account_affinity_defaults_and_updates_reach_the_snapshot() {
     for (mode, budget, ttl) in [
         (AccountAffinity::Preferred, 3, 24),
         (AccountAffinity::Strict, 31, 168),
-        (AccountAffinity::Relaxed, 0, 720),
+        (AccountAffinity::Strict, 0, 720),
     ] {
         let mut update = settings_with_margin(3600);
         update.values.account_affinity = mode;
@@ -1414,7 +1399,10 @@ async fn account_affinity_defaults_and_updates_reach_the_snapshot() {
         "update runtime_settings set session_affinity_ttl_hours = 721 where id = 1",
         "update runtime_settings set max_account_rotations = 32 where id = 1",
         "update runtime_settings set max_account_rotations = -1 where id = 1",
-        "update runtime_settings set account_affinity = 'unknown' where id = 1",
+        "update runtime_settings set account_affinity_json = '{}' where id = 1",
+        "update runtime_settings set account_affinity_json = '[]' where id = 1",
+        "update runtime_settings set account_affinity_json = '{\"mode\":null}' where id = 1",
+        "update runtime_settings set account_affinity_json = '{\"mode\":123}' where id = 1",
     ] {
         assert!(sqlx::query(sql).execute(&database.pool).await.is_err());
     }

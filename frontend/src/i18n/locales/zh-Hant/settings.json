@@ -227,10 +227,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "寬鬆",
         "preferred": "優先",
         "strict": "嚴格",
-        "relaxedHelp": "寬鬆：會話內請求直接按調度策略選號，不優先主賬號",
         "preferredHelp": "優先：優先使用主賬號，繁忙時可暫時分流",
         "strictHelp": "嚴格：優先沿用同一賬號，啟用排隊時等待繁忙賬號"
       },
@@ -601,7 +599,7 @@
       "restrictionsDescription": "低於最低版本的客戶端須先升級",
       "requireCodexClient": "官方客戶端",
       "official": "官方",
-      "officialHelp": "選擇「官方」後，所有平台僅允許已識別的 Codex 客戶端呼叫模型",
+      "officialHelp": "選擇「官方」後，僅允許已識別的 Codex 客戶端呼叫 OpenAI",
       "allHelp": "選擇「全部」後，仍會檢查已設定的最低版本",
       "identificationHelp": "閘道根據請求標頭識別客戶端，無法防止偽造",
       "openGuide": "查看安裝與升級說明",
@@ -893,9 +891,6 @@
       "invalidTolerance": "請輸入 0 到 1440 之間的整數"
     },
     "requestOptions": {
-      "isolation": "帳號級會話隔離",
-      "isolationDescription": "為不同上游帳號分開映射 Codex OAuth Responses 的會話識別碼和快取鍵",
-      "isolationHelp": "關閉時僅按用戶端金鑰隔離，開啟後換號可能降低快取命中率，切換設定後可能需要重送完整歷史",
       "title": "請求設置",
       "residency": "資料駐留",
       "residencyPlaceholder": "us",
